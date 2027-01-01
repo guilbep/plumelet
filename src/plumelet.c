@@ -16,7 +16,7 @@
 #endif
 
 #define LOCALES 16
-#define VERSION "0.1.3"
+#define VERSION "0.1.4"
 #define THREADS 64
 
 typedef struct {
@@ -523,6 +523,7 @@ static Value variable(Build *b, Var *vars, Str name) {
   if (dot) rest = from(name, dot + 1 - name.p), name.n = dot - name.p;
   for (Var *v = vars; v; v = v->up) {
     if (!same(v->name, name)) continue;
+    if (v->value.kind != THING && rest.n && !same(rest, S("code"))) fail("%s: %.*s is a text, and has no \"%.*s\"", b->file, ARG(name), ARG(rest));
     if (v->value.kind != THING) return v->value;
     Item *item = v->value.thing;
     if (!rest.n) fail("%s: %.*s is a page, not a text: {{ %.*s.title }} is its title", b->file, ARG(name), ARG(name));
@@ -541,6 +542,7 @@ static Value variable(Build *b, Var *vars, Str name) {
     for (size_t i = 0; i < sizeof(NAV) / sizeof(*NAV); i++) if (same(rest, str(NAV[i]))) return (Value){.kind = F_NAV, .text = str(NAV[i])};
     fail("%s: nav has no \"%.*s\"", b->file, ARG(rest));
   }
+  if (rest.n) fail("%s: there is no \"%.*s.%.*s\"", b->file, ARG(name), ARG(rest));
   if (same(name, S("toc"))) return (Value){.kind = F_TOC};
   if (same(name, S("title"))) return b->title;
   if (same(name, S("body"))) return b->body;

@@ -64,6 +64,8 @@ static Node *read_nodes(TemplateIn *in, int inside, Str *end) {
   for (;;) {
     const char *open = in->rest.n ? memmem(in->rest.p, in->rest.n, "{{", 2) : NULL;
     Str before = {in->rest.p, open ? (size_t)(open - in->rest.p) : in->rest.n};
+    const char *eta = before.n ? memmem(before.p, before.n, "<%", 2) : NULL; // or it would be online, as text
+    if (eta) fail("%s: \"%.*s\" is Eta, which is not run here: see \"Coming from Eta\" in the README", in->file, (int)strcspn(text("%.*s", (int)(before.p + before.n - eta < 30 ? before.p + before.n - eta : 30), eta).p, "\n"), eta);
     if (before.n) {
       Node *node = *last = alloc(sizeof(Node));
       node->text = before;
