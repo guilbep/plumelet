@@ -51,14 +51,16 @@ The same documentation site of 76 pages with both, in January 2027: Zensical 0.1
 
 On a desktop, performance is 100, 100, 79 and 90 with Zensical, and 100 on all four with Plumelet. The middle of 3 runs, both behind the same server with gzip. What makes the difference: smaller images in WebP, diagrams drawn when the site is built, the site's own fonts, and little JavaScript.
 
-| Build, ms | Zensical | Plumelet | |
+| Build, ms | Zensical | Plumelet 0.1.2 | |
 | - | - | - | - |
-| All pages | 1,048 | **15.7** | 67x |
-| One page edited | 439 | **11.1** | 40x |
-| Nothing changed | 405 | **2.9** | 140x |
-| The very first, with 27 images to make smaller | **1,048** | 4,399 | |
+| All pages | 1,263 | **15.9** | 79x |
+| One page edited | 518 | **11.6** | 45x |
+| Nothing changed | 448 | **3.6** | 124x |
+| The very first, with 27 images to make smaller | **1,263** | 5,040 | 0.25x |
+| The very first, with `"images": false` | 1,263 | **99** | 13x |
+| `plumelet dev`, until the first page is there | | **53** | |
 
-The whole process, the middle of 5 to 31 runs, on 4 cores. Zensical leaves images as they are. Plumelet makes them smaller once, and keeps them in `.plumelet`.
+The whole process, the middle of 3 to 31 runs, on 4 cores. Zensical leaves images as they are. Plumelet makes them smaller once, and keeps them in `.plumelet`; `plumelet dev` does not wait for that.
 
 ### Cores
 
