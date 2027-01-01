@@ -84,7 +84,7 @@ static int compare(Str a, Str b) {
 }
 static char *zero_ended(Str s) {
   char *copy = alloc(s.n + 1);
-  memcpy(copy, s.p, s.n);
+  if (s.n) memcpy(copy, s.p, s.n);
   return copy;
 }
 static Str text(const char *format, ...) {
@@ -172,7 +172,7 @@ static int read_into(Buf *b, const char *path, size_t slack) {
   size_t end = b->n + s.st_size;
   while (b->n < end && (n = read(f, b->p + b->n, end - b->n)) > 0) b->n += n;
   close(f);
-  memset(b->p + b->n, 0, slack);
+  if (slack) memset(b->p + b->n, 0, slack);
   return 1;
 }
 

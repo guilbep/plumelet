@@ -103,6 +103,7 @@ while (Date.now() < stop) {
     const insert = Array.from({ length: random(4) }, () => PARTS[random(PARTS.length)]).join("");
     changed[name] = text.slice(0, at) + insert + text.slice(at + (random(3) ? 0 : random(40)));
   }
+  if (!random(4)) changed[FILES[random(FILES.length)]] = "";
   for (const name of FILES) writeFileSync(join(dir, name), changed[name] ?? original[name]);
   const { status, signal, stderr } = spawnSync(program, [dir, "--all"], {
     encoding: "utf8",
