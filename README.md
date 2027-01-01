@@ -145,6 +145,51 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | `redirects` | `{ "/old/": "/new/" }` makes a page at the old address that leads to the new one |
 | `checks` | `"error"`: the program fails when a link or translation is missing |
 
+### Coming from Eta
+
+Plumelet does not run Eta, or any JavaScript, while it makes the site. That would need a JavaScript engine in the program: a lot more code to trust, in one that has few parts on purpose. It is also why Plumelet is fast: it reads a layout once, works out all but what depends on the page, and then makes each page with a few copies. It can only do that because a template has no code that might do anything.
+
+So templates have to be written again, once. Most of it is one for one:
+
+| Eta | Plumelet |
+| - | - |
+| `<% layout('/layouts/main') %>` | `{{ layout main }}` |
+| `<%~ include('/partials/head') %>` | `{{ include head }}` |
+| `<%= t('home.title') %>` | `{{ t home.title }}` |
+| `<%~ t('about.text', { who: '<b>Ann</b>' }) %>` | `{{ raw t about.text who='<b>Ann</b>' }}` |
+| `<%= title %>` and `<%~ body %>` | `{{ title }}` and `{{ raw body }}` |
+| `<% if (locale === 'fr') { %> … <% } else { %> … <% } %>` | `{{ if locale == 'fr' }} … {{ else }} … {{ end }}` |
+| `<% for (const post of pagesIn('blog')) { %> … <% } %>` | `{{ each post in pages blog }} … {{ end }}` |
+| `<%= frontmatter.color %>`, and `post.frontmatter.color` in a list | `{{ page.color }}`, and `{{ post.color }}` |
+
+An Eta tag that is left is an error, so none of them goes online.
+
+For what a template did with JavaScript:
+
+- **A value that code worked out**, as `title.toUpperCase()` or the minutes it takes to read a page: write it in the frontmatter or in `src/data`. What is only looks, as capitals, is for CSS: `text-transform: uppercase`.
+- **A filter**, as posts of one kind: put those pages in a folder, and use `pages <folder>`. Drafts need none.
+- **Data from a file or another site**: a small script, in any language, writes a partial before the build. `plumelet dev` shows the change as soon as the script ran again.
+
+  ```js
+  // team.mjs: node team.mjs && plumelet
+  import { readFileSync, writeFileSync } from "node:fs";
+
+  const team = JSON.parse(readFileSync("team.json", "utf8"));
+  const escape = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  writeFileSync(
+    "src/partials/team.html",
+    team.map((name) => `<li>${escape(name)}</li>`).join("\n"),
+  );
+  ```
+
+  ```html
+  <ul>{{ include team }}</ul>
+  ```
+
+- **Something that happens in the browser** is as before: a script in `src/assets/js`, or a `<script>` in a template.
+
+If your templates are mostly code, [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic) is the better choice. It runs Eta, and uses the same `routes.config.json`, `src/data` and Markdown.
+
 ## Documentation
 
 `plumelet new --docs <folder>` starts a documentation site with a menu, a search, a table of contents and a dark mode. What it is made of works in any layout:
@@ -191,7 +236,7 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 
 - **Images** are not made in several sizes. AVIF and GIF are copied as they are.
 - **Scripts** keep their names, so they are some 6% larger than with Oxc; one that the program is not sure about is left alone.
-- **Eta templates.** Existing ones have to be written again, and there is no JavaScript in templates.
+- **Eta and JavaScript in templates**, on purpose: [why, and what to do instead](#coming-from-eta).
 - **Code colours** go by words, not by grammar, for some twenty languages. `marked` and its extensions, `localesMeta`, a 404 page with its own Markdown in all languages.
 - **Diagrams** other than flowcharts, and subgraphs in those.
 - **Frontmatter** is `name: value` lines, and simple lists, which become `a, b`. Nested values are an error.

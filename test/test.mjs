@@ -328,6 +328,39 @@ test("of the files next to pages, only those that a page has go online", () => {
   assert.deepEqual(online(), ["logo.svg", "t.csv"]);
 });
 
+test("the README's way from Eta", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const section = readme.split("### Coming from Eta\n")[1].split("\n## ")[0];
+  const [script, include] = [...section.matchAll(/^  ```\w+\n([^]*?)^  ```$/gm)].map((m) => m[1]);
+  const table = [...section.matchAll(/^\| `<%.* \| (.*) \|$/gm)].map(([, cell]) => cell).join("\n");
+  assert.ok(script && include && table.split("\n").length === 8);
+  const color = "`{{ page.color }}`, and `{{ post.color }}`";
+  assert.ok(table.includes(color));
+  const { dir, page, edit } = site({
+    "src/data/en.json": '{ "home": { "title": "Home" }, "about": { "text": "By {{who}}" } }',
+    "src/data/fr.json": '{ "home": { "title": "Accueil" }, "about": { "text": "De {{who}}" } }',
+    "src/layouts/main.html": "{{ raw body }}[{{ page.color }}]",
+    "src/partials/head.html": "HEAD",
+    "src/pages/blog/a.md": "---\ncolor: red\n---\nx\n",
+    "src/pages/b.html": `${table.replace(color, "").replace(" and `{{ raw body }}`", "")}${include}`,
+    "team.json": '["Ann", "Bo & Co"]',
+    "team.mjs": script.replace(/^ {2}/gm, ""),
+  });
+  assert.equal(spawnSync("node", ["team.mjs"], { cwd: dir }).status, 0);
+  const { status, out } = build(dir);
+  assert.equal(status, 0, out);
+  assert.match(page("fr/b.html"), /HEAD[^]*Accueil[^]*De <b>Ann<\/b>[^]*<li>Bo &amp; Co<\/li>/);
+  assert.match(page("en/blog/a.html"), /\[red\]/);
+  for (const [template, message] of [
+    ["<p><%= title %></p>", /z.html: "<%= title %><\/p>" is Eta.*README/],
+    ["{{ title.toUpperCase() }}", /there is no "title.toUpperCase/],
+    ["{{ each l in languages }}{{ l.name }}{{ end }}", /l is a text, and has no "name"/],
+  ]) {
+    edit({ "src/pages/z.html": template });
+    assert.match(build(dir).out, message);
+  }
+});
+
 test("line ends of Windows", () => {
   const text =
     "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
