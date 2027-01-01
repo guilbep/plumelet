@@ -68,6 +68,7 @@ static void add_asset(Str name, Str text, Str path) { // the last of a name wins
   else asset_texts.items[at] = text, asset_paths.items[at] = path;
 }
 static int read_beside(Buf *b, Str path);
+static Str srcset_of(Str asset);
 static Str asset_text(size_t i) { // pictures are only read when a page wants one inside
   pthread_mutex_lock(&asset_lock);
   if (!asset_texts.items[i].p) {
@@ -651,6 +652,10 @@ static Value evaluate(Build *b, Var *vars, Str source) {
     for (size_t i = 0; i < s.n; i++) if (copy[i] >= 'a' && copy[i] <= 'z') copy[i] -= 32;
     return constant((Str){copy, s.n});
   }
+  if (same(verb, S("srcset"))) {
+    if (found_in(&asset_names, rest) < 0 && !b->differs) fail("%s: there is no asset %.*s", b->file, ARG(rest));
+    return constant(srcset_of(rest));
+  }
   if (same(verb, S("asset")) || same(verb, S("inline"))) {
     int at = found_in(&asset_names, rest);
     if (at < 0 && b->differs) return constant(S(""));
@@ -856,7 +861,8 @@ typedef struct {
   struct Link { size_t at, size; int is_href; } *links;
   size_t count, room;
   Buf plain;      // as the converter wrote it
-  Buf other;      // for change_code()
+  Buf other;      // for change_code() and change_images()
+  Str key;        // of the page
   Shift *shifts;
   size_t shift_count, shift_room;
   int has_plain;
@@ -1105,6 +1111,7 @@ static void rewrite(Worker *w, Page *page, int l) {
 // one makes them all. It has to know what was made, to delete what goes: that is
 // in UNFINISHED then.
 static void drop_state(void), make_extras(void), find_linked(Str output, Str html);
+#include "sizes.h"
 #include "plan.h"
 static void read_page(Worker *w, Page *page, int l) {
   const char *input = GLUE(S("src/pages/"), page->file[l]).p;
@@ -1147,8 +1154,8 @@ static void make_page(Worker *w, Page *page) {
         source = as_str(w->source);
         source = with_notes(from(source, read_fields(source, &w->fields, read)), &w->noted);
         if (source.n && source.p[source.n - 1] != '\n') ((char *)source.p)[source.n++] = '\n';
-        if (!is_draft(&w->fields)) convert(w, source);
-        else if (add_draft(read, stamps[at]), is_dev) convert(w, source);
+        if (!is_draft(&w->fields)) convert(w, source, page->key);
+        else if (add_draft(read, stamps[at]), is_dev) convert(w, source, page->key);
       }
       if (!is_dev && is_draft(&w->fields)) continue; // all of it is made again, without this one
       now.title = title_of(&w->fields, source, page->key);
@@ -1276,8 +1283,7 @@ static void drop_state(void) { rename(STATE, UNFINISHED); }
 static int read_beside(Buf *b, Str path) {
   for (size_t i = 0; i < picture_count; i++) {
     Picture *p = &pictures[i];
-    if (!same(p->path, path) && !(p->webp.n && same(p->webp, path))) continue;
-    return read_picture(p, !same(p->path, path), b), 1;
+    for (int k = 0; k < VERSIONS; k++) if (same(version_of(p, k), path)) return read_picture(p, k, b), 1;
   }
   return 0;
 }
@@ -1499,6 +1505,9 @@ static int build(void) { // returns what the program does
   if (!default_layout.n) default_layout = S("main");
   makes_folders = is_on(site, "folders"), highlights = is_on(site, "highlight"), draws = is_on(site, "diagrams");
   rewrite_links = !is(get(site, S("rewriteLinks")), "false");
+  image_dimensions = is_on(site, "imageDimensions");
+  Json *widest = get(site, S("imageWidth"));
+  if (widest && (image_width = atoi(zero_ended(widest->text))) < 1) fail("site.json: imageWidth is how wide images are shown at most, in pixels: 800");
   Json *base = get(config, S("basePath"));
   for (Json *b = base ? base->child : NULL; b; b = b->next) {
     if (locale_count == LOCALES) fail("no more than %d languages", LOCALES);

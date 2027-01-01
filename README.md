@@ -73,7 +73,7 @@ On a desktop, performance is 100, 100, 79 and 90 with Zensical, and 100 on all f
 | All pages | 1,263 | **15.9** | 79x |
 | One page edited | 518 | **11.6** | 45x |
 | Nothing changed | 448 | **3.6** | 124x |
-| The very first, with 27 images to make smaller | **1,263** | 5,040 | 0.25x |
+| The very first, with 27 images to make smaller, in up to 4 sizes | **1,263** | 5,280 | 0.24x |
 | The very first, with `"images": false` | 1,263 | **99** | 13x |
 | `plumelet dev`, until the first page is there | | **53** | |
 
@@ -124,6 +124,31 @@ What is in `src/assets/images` gets its hash in its name. PNG and JPEG also get 
 
 `plumelet dev` does not wait for it: what is not in the cache yet is shown as it is, and the next `plumelet` makes it smaller. So run that before you put `dist/` online. `"images": false` in `site.json` leaves all images as they are; a `photo.webp` that there is not is then the `photo.jpg` itself.
 
+### In several sizes
+
+A phone does not need a photo of 1,600 pixels. So each WebP also comes 480, 800 and 1,200 pixels wide, when the image is wider than that, and the file gets smaller. Images in Markdown get them by themselves:
+
+```html
+<img src="/assets/images/photo.1f2e3d4c.webp" srcset="/assets/images/photo-480.1f2e3d4c.webp 480w, …" sizes="(min-width: 672px) 672px, 100vw" alt="Photo">
+```
+
+The browser takes the smallest one that is sharp on its screen. On [the wiki](#a-real-wiki-next-to-zensical), all images together are 1,418 KB for a large screen, 795 KB for an iPhone, and 415 KB for the phone that Lighthouse plays. No image is shown larger or smaller than before.
+
+| In `site.json` | |
+| - | - |
+| `"imageWidth": 672` | how wide your layout shows an image at most, in pixels. Without it, a large screen takes the full image |
+| `"imageDimensions": true` | adds `width` and `height`, so that the text does not jump when an image arrives. Your CSS then needs `img { max-width: 100%; height: auto; }`, or images look stretched. The starters have both |
+
+In a template it is up to you, as only you know how wide the image is there:
+
+```html
+<img src="{{ asset /assets/images/hero.webp }}" srcset="{{ srcset /assets/images/hero.webp }}" sizes="100vw" alt="">
+```
+
+An `<img>` that has its own `srcset` or `sizes` stays as it is. Images of `plumelet dev` that wait, and a `photo.webp` made by hand, have one size.
+
+### Next to sharp
+
 On 29 test photos, next to sharp as the plugin uses it:
 
 | | Plumelet | sharp |
@@ -155,6 +180,7 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | `siteUrl`, `defaultLocale` | as the plugin's |
 | `layout` | of Markdown pages that name none; `"main"` |
 | `images`, `rewriteLinks`, `sitemaps`, `notFound`, `redirect`, `webManifest` | `false` turns it off |
+| `imageWidth`, `imageDimensions` | [how images in Markdown are shown](#in-several-sizes) |
 | `search` | `true` makes `dist/search-en.json`, for a search in the browser |
 | `highlight` | `true` puts `<span class="k">` around keywords and keys in code, `s` strings, `c` comments, `n` numbers. The colours are yours |
 | `diagrams` | `true` draws the flowcharts of Mermaid (<code>```mermaid</code>) as SVG, without a script in the browser: [all but subgraphs](src/diagram.h). Other diagrams stay code |
@@ -258,14 +284,22 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 
 ## What it lacks
 
-- **Images** are not made in several sizes. AVIF and GIF are copied as they are.
-- **Scripts** keep their names, so they are some 6% larger than with Oxc; one that the program is not sure about is left alone.
-- **Eta and JavaScript in templates**, on purpose: [why, and what to do instead](#coming-from-eta).
-- **Code colours** go by words, not by grammar, for some twenty languages. `marked` and its extensions, `localesMeta`, a 404 page with its own Markdown in all languages.
-- **Diagrams** other than flowcharts, and subgraphs in those.
-- **Frontmatter** is `name: value` lines, and simple lists, which become `a, b`. Nested values are an error.
-- **Windows.** Linux and macOS only.
-- **Vite**: no plugins, TypeScript, or packages in scripts.
+Planned:
+
+- **Frontmatter** with nested values. Today it is `name: value` lines, and simple lists, which become `a, b`; others are an error.
+- **Subgraphs** in flowcharts. Today such a diagram stays code.
+- **Code colours** by the parts of a file in Vue, Svelte and HTML: script, style, and template. Today colours go by words, for some twenty languages.
+
+Not planned, and why:
+
+- **Eta and JavaScript in templates**: a page would take as long as JavaScript does. [What to do instead](#coming-from-eta).
+- **Shorter names in scripts**: they would be some 6% smaller, for a part that can break them. A script that the program is not sure about is left alone.
+- **AVIF and GIF** made smaller: AVIF takes many times longer than WebP, and needs a large library. Both are copied as they are.
+- **Extensions of `marked`**: they are JavaScript. Notes, tabs, diagrams and colours are built in.
+- **Vite**: no plugins, TypeScript, or packages in scripts. Vite can make a script, which you then put in `src/assets`.
+- **Windows**: only in WSL.
+
+When somebody needs it: other diagrams than flowcharts, `localesMeta`, and a 404 page with its own Markdown in all languages. [Say so](https://github.com/guilbep/plumelet/issues).
 
 ## Files
 
@@ -277,6 +311,7 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 | `drafts.h` | pages that are not in a build yet |
 | `eta.h` | what to write instead of each Eta tag |
 | `pictures.h`, `linked.h`, `images.c` | images: which to make, which of those next to pages to put online, and the JPEG and PNG encoders |
+| `sizes.h` | `srcset` for images in Markdown |
 | `docs.h`, `highlight.h`, `diagram.h` | notes, navigation, table of contents and search; colours for code; flowcharts |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |
 | `index-*.S`, `nearest-*.S` | the assembly: AVX-512, AVX2, ARM |

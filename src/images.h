@@ -3,12 +3,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define IMAGES_VERSION "1" // goes up when images.c makes other files: old ones are then made again
+#define IMAGES_VERSION "2" // goes up when images.c makes other files: old ones are then made again
 
 typedef struct { uint8_t *p; size_t n; } Bytes; // from malloc
 
 // Of a PNG or JPEG: a smaller file of the same kind, and a WebP one. `n` is 0
 // for one that is no use: the original is as small, or has to stay as it is,
 // such as an animation. Returns 0 for a file that is broken or of another kind.
-// `two`: both at the same time, when there is a processor to spare.
-int image_shrink(const uint8_t *data, size_t size, int two, Bytes *same_kind, Bytes *webp);
+// `sized`: WebP as well, this wide. None for an image that is not much wider, or
+// whose smaller version takes nearly as much.
+// `apart`: all at the same time, when there are processors to spare.
+#define SIZES 3
+static const int WIDTHS[SIZES] = {480, 800, 1200};
+typedef struct { Bytes same_kind, webp, sized[SIZES]; } Shrunk;
+int image_shrink(const uint8_t *data, size_t size, int apart, Shrunk *made);
+// The width and height of a WebP file; 0: it is none
+int webp_size(const uint8_t *p, size_t n, int *width, int *height);

@@ -1,5 +1,5 @@
 // pictures.h: src/assets/images. Each gets its hash in its name; photos also get
-// smaller, and a WebP version. That is slow, so it is done once: .plumelet/cache
+// smaller, and a WebP version, which has smaller ones of its own. That is slow, so it is done once: .plumelet/cache
 // keeps the results, and .plumelet/images what each file was. One that did not
 // change since is not even read. `plumelet dev` does not wait for it: what the
 // cache lacks is shown as it is, until the next `plumelet`. Included by plumelet.c.
@@ -14,6 +14,8 @@ typedef struct {
   Str name, file;        // in src/assets/images; and without its folders
   long long size, time;
   Str path, webp;        // where they are on the site; no `webp`: there is none
+  Str sized[SIZES];      // the WebP with less pixels, or none
+  int width, height;     // of the WebP
   int shrinks, has_webp; // whether to try
   int has_own_webp;      // made by hand
   int made;              // 1: now, 2: it was broken
@@ -21,6 +23,19 @@ typedef struct {
   int is_linked;         // of those next to pages: one has it
   size_t before, after;
 } Picture;
+
+// A picture as its files: the image, its WebP, and that in each width
+#define VERSIONS (2 + SIZES)
+static Str version_of(const Picture *p, int k) { return k == 0 ? p->path : k == 1 ? p->webp : p->sized[k - 2]; }
+static int is_version(const Picture *p, Str path) {
+  for (int k = 0; k < VERSIONS; k++) if (same(version_of(p, k), path)) return path.n > 0;
+  return 0;
+}
+static const char *output_at(Str path) { return text("dist%.*s", ARG(path)).p; }
+static int all_there(const Picture *p) {
+  for (int k = 0; k < VERSIONS; k++) if (version_of(p, k).n && !modified(output_at(version_of(p, k)))) return 0;
+  return 1;
+}
 
 static Picture *pictures;
 static size_t picture_count, next_picture;
@@ -54,16 +69,17 @@ static Str cached_as(Picture *p) { // the hash is in its path
 }
 
 // What goes to dist/ for one that was made before
-static void read_picture(Picture *p, int is_webp, Buf *b) {
-  if (is_webp) {
-    if (!read_into(b, text("%.*s.webp", ARG(cached_as(p))).p, 0)) fail("%s is gone", CACHE);
+static Str cached_webp(Str cached, int k) { return k == 1 ? text("%.*s.webp", ARG(cached)) : text("%.*s-%d.webp", ARG(cached), WIDTHS[k - 2]); }
+static void read_picture(Picture *p, int k, Buf *b) {
+  if (k) {
+    if (!read_into(b, cached_webp(cached_as(p), k).p, 0)) fail("%s is gone", CACHE);
   } else if (!p->shrinks || p->waits || !read_into(b, cached_as(p).p, 0) || !b->n) {
     if (!read_into(b, source_of(p), 0)) fail("%s is gone", source_of(p));
   }
 }
 
 static void make_picture(Picture *p) {
-  Buf original = {0}, small = {0}, webp = {0};
+  Buf original = {0}, small = {0}, webp = {0}, sized[SIZES] = {0};
   int is_beside = starts(p->name, S(BESIDE));
   const char *source = source_of(p);
   if (!read_into(&original, source, 0)) fail("%s is gone", source);
@@ -71,33 +87,45 @@ static void make_picture(Picture *p) {
   Str base = {p->file.p, p->file.n - extension.n};
   p->path = text("/assets/images/%.*s.%.*s%.*s", ARG(base), ARG(hash), ARG(extension));
   p->webp = S("");
+  for (int i = 0; i < SIZES; i++) p->sized[i] = S("");
   Str result = as_str(original);
 #ifndef NO_IMAGES
   if (p->shrinks) {
-    Str cached = cache_of(hash, original.n), cached_webp = text("%.*s.webp", ARG(cached));
-    // The WebP comes last: with it, both are there. An empty one stands for "no use".
-    int is_cached = read_into(&webp, cached_webp.p, 0) && read_into(&small, cached.p, 0);
+    Str cached = cache_of(hash, original.n);
+    // The WebP comes last: with it, all were there. An empty one stands for "no use".
+    int is_cached = read_into(&webp, cached_webp(cached, 1).p, 0) && read_into(&small, cached.p, 0);
+    for (int i = 0; i < SIZES && is_cached; i++) is_cached = read_into(&sized[i], cached_webp(cached, 2 + i).p, 0);
     if (!is_cached && is_dev) {
       webp.n = small.n = 0;
       p->waits = 1;
     } else if (!is_cached) {
       static int told;
       if (many && !SET_ONCE(told)) puts("making images smaller: this is only slow the first time"), fflush(stdout);
-      Bytes made[2];
-      p->made = image_shrink((const uint8_t *)original.p, original.n, spare, &made[0], &made[1]) ? 1 : 2;
-      small = (Buf){(char *)made[0].p, made[0].n, 0}, webp = (Buf){(char *)made[1].p, made[1].n, 0};
-      if (p->made == 1) keep(cached, as_str(small)), keep(cached_webp, as_str(webp));
+      Shrunk made;
+      p->made = image_shrink((const uint8_t *)original.p, original.n, spare, &made) ? 1 : 2;
+      small = (Buf){(char *)made.same_kind.p, made.same_kind.n, 0}, webp = (Buf){(char *)made.webp.p, made.webp.n, 0};
+      for (int i = 0; i < SIZES; i++) sized[i] = (Buf){(char *)made.sized[i].p, made.sized[i].n, 0};
+      if (p->made == 1) {
+        for (int i = 0; i < SIZES; i++) keep(cached_webp(cached, 2 + i), as_str(sized[i]));
+        keep(cached, as_str(small)), keep(cached_webp(cached, 1), as_str(webp));
+      }
     }
     if (small.n) result = as_str(small);
-    if (webp.n && p->has_webp) p->webp = text("/assets/images/%.*s.%.*s.webp", ARG(base), ARG(hash));
+    if (webp.n && p->has_webp) {
+      p->webp = text("/assets/images/%.*s.%.*s.webp", ARG(base), ARG(hash));
+      if (!webp_size((const uint8_t *)webp.p, webp.n, &p->width, &p->height)) fail("%.*s.webp is no WebP: delete %s", ARG(cached), CACHE);
+      for (int i = 0; i < SIZES; i++) if (sized[i].n) p->sized[i] = text("/assets/images/%.*s-%d.%.*s.webp", ARG(base), WIDTHS[i], ARG(hash));
+    }
     p->before = original.n, p->after = webp.n ? webp.n : result.n;
   }
 #endif
   // Next to pages: only what is online already. Others when a page has them: linked.h
-  const char *output = text("dist%.*s", ARG(p->path)).p, *output_webp = text("dist%.*s", ARG(p->webp)).p;
-  if (!is_beside || modified(output)) write_file(output, result);
-  if (p->webp.n && (!is_beside || modified(output_webp))) write_file(output_webp, as_str(webp));
+  for (int k = 0; k < VERSIONS; k++) {
+    Str path = version_of(p, k);
+    if (path.n && (!is_beside || modified(output_at(path)))) write_file(output_at(path), k == 0 ? result : as_str(k == 1 ? webp : sized[k - 2]));
+  }
   free(original.p), free(small.p), free(webp.p);
+  for (int i = 0; i < SIZES; i++) free(sized[i].p);
 }
 
 static void *make_pictures(void *unused) {
@@ -115,13 +143,12 @@ static void *make_pictures(void *unused) {
 static void forget_others(Str old) {
   List now = {0};
   for (size_t i = 0; i < picture_count; i++) {
-    push(&now, pictures[i].path);
-    if (pictures[i].webp.n) push(&now, pictures[i].webp);
+    for (int k = 0; k < VERSIONS; k++) if (version_of(&pictures[i], k).n) push(&now, version_of(&pictures[i], k));
   }
   if (now.count) qsort(now.items, now.count, sizeof(Str), by_text);
   while (old.n) {
     Str line = next_line(&old);
-    for (int i = 0; i < 4 && line.n; i++) {
+    for (int i = 0; line.n; i++) {
       const char *tab = memchr(line.p, '\t', line.n);
       Str part = {line.p, tab ? (size_t)(tab - line.p) : line.n};
       line = from(line, part.n + (tab != NULL));
@@ -143,6 +170,10 @@ static void tidy_cache(void) {
   if (used.count) qsort(used.items, used.count, sizeof(Str), by_text);
   for (size_t i = 0; i < list.count; i++) {
     Str name = list.items[i], key = ends(name, S(".webp")) ? (Str){name.p, name.n - 5} : name;
+    for (int k = 0; k < SIZES; k++) {
+      Str width = text("-%d", WIDTHS[k]);
+      if (key.n < name.n && ends(key, width)) { key.n -= width.n; break; }
+    }
     if (used.count && bsearch(&key, used.items, used.count, sizeof(Str), by_text)) continue;
     const char *path = text(CACHE "/%.*s", ARG(name)).p;
     if (modified(path) < (time(NULL) - 30 * 86400LL) * 1000000000LL) unlink(path);
@@ -192,7 +223,8 @@ static void make_images(int threads) {
     Picture *p = &pictures[i];
     Str extension = extension_of(p->file), own = text("%.*s.webp", (int)(p->file.n - extension.n), p->file.p);
     if (own_webp.count && bsearch(&own, own_webp.items, own_webp.count, sizeof(Str), by_text)) p->has_webp = 0, p->has_own_webp = 1;
-    // Both lists are in order of name. A line: name, size and time, path, WebP.
+    // Both lists are in order of name. A line: name, size and time, path, WebP,
+    // its width and height, and the path in each width.
     Str was = S(""), line = S("");
     while (known.n) {
       Str rest = known;
@@ -210,12 +242,22 @@ static void make_images(int threads) {
     }
     if (is_known && starts(from(line, was.n), state)) {
       line = from(line, was.n + state.n);
-      const char *tab = memchr(line.p, '\t', line.n);
-      if (tab) {
-        Str path = {line.p, tab - line.p}, webp = from(line, tab + 1 - line.p);
-        p->path = path, p->webp = webp;
-        int is_there = modified(text("dist%.*s", ARG(path)).p) && (!webp.n || modified(text("dist%.*s", ARG(webp)).p));
-        if (!is_there && starts(p->name, S(BESIDE))) is_there = !p->shrinks || p->waits || modified(text("%.*s.webp", ARG(cached_as(p))).p);
+      Str parts[VERSIONS + 1] = {0};
+      int count = 0;
+      for (Str rest = line; count < VERSIONS + 1;) {
+        const char *tab = memchr(rest.p, '\t', rest.n);
+        parts[count++] = (Str){rest.p, tab ? (size_t)(tab - rest.p) : rest.n};
+        if (!tab) break;
+        rest = from(rest, tab + 1 - rest.p);
+      }
+      if (count == VERSIONS + 1 && sscanf(zero_ended(parts[2]), "%d %d", &p->width, &p->height) == 2) {
+        p->path = parts[0], p->webp = parts[1];
+        for (int k = 0; k < SIZES; k++) p->sized[k] = parts[3 + k];
+        int is_there = all_there(p);
+        if (!is_there && starts(p->name, S(BESIDE))) {
+          is_there = !p->shrinks || p->waits || modified(cached_as(p).p);
+          for (int k = 1; k < VERSIONS && is_there && p->shrinks && !p->waits; k++) is_there = modified(cached_webp(cached_as(p), k).p) != 0;
+        }
         if (!is_there) p->path = p->webp = (Str){0};
       }
     }
@@ -252,7 +294,15 @@ static void make_images(int threads) {
     if (p->made == 2) printf("src/%.*s: is no good image, and is copied as it is\n", ARG(is_beside ? from(p->name, 6) : GLUE(S("assets/images/"), p->name)));
     waiting += p->waits;
     if (p->made == 1) made++, before += p->before, after += p->after;
-    add(&now, text("%.*s\t%lld %lld%s\t%.*s\t%.*s\n", ARG(p->name), p->size, p->time, p->waits ? " later" : p->has_webp ? "" : " one", ARG(p->path), ARG(p->webp)));
+    add(&now, text("%.*s\t%lld %lld%s\t%.*s\t%.*s\t%d %d", ARG(p->name), p->size, p->time, p->waits ? " later" : p->has_webp ? "" : " one", ARG(p->path), ARG(p->webp), p->width, p->height));
+    for (int k = 0; k < SIZES; k++) add_char(&now, '\t'), add(&now, p->sized[k]);
+    add_char(&now, '\n');
+    if (p->webp.n) {
+      Buf set = {0};
+      for (int k = 0; k < SIZES; k++) if (p->sized[k].n) add_path(&set, p->sized[k]), add(&set, text(" %dw, ", WIDTHS[k]));
+      if (set.n) add_path(&set, p->webp), add(&set, text(" %dw", p->width));
+      add_sized(p->webp, as_str(set), p->width, p->height), add_sized(p->path, as_str(set), p->width, p->height);
+    }
   }
   if (waited_for) remake = state_changed = 1, drop_state(); // pages have the paths
   if (!same(as_str(now), as_str(old))) {

@@ -1,1 +1,6 @@
-{"siteUrl":"https://example.com","defaultLocale":"en"}
+{
+  "siteUrl": "https://example.com",
+  "defaultLocale": "en",
+  "imageWidth": 672,
+  "imageDimensions": true
+}

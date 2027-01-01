@@ -4,5 +4,7 @@
   "search": true,
   "highlight": true,
   "diagrams": true,
-  "folders": true
+  "folders": true,
+  "imageWidth": 724,
+  "imageDimensions": true
 }
