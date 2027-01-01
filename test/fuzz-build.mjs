@@ -1,0 +1,113 @@
+// node test/fuzz-build.mjs [seconds] [program]: random changes to a site with drafts
+// and with files next to its pages, and then `plumelet`, at times after `plumelet
+// dev`: dist/ has what a build of nothing makes, and nothing of a draft.
+import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+const [seconds = 20, name = process.env.PLUMELET ?? "build/plumelet"] = process.argv.slice(2);
+const program = resolve(name);
+const work = fs.mkdtempSync(join(tmpdir(), "plumelet-build-"));
+const [site, other] = ["site", "other"].map((folder) => join(work, folder));
+const random = (n) => Math.floor(Math.random() * n);
+const one = (list) => list[random(list.length)];
+const write = (path, text) => {
+  fs.mkdirSync(dirname(join(site, path)), { recursive: true });
+  fs.writeFileSync(join(site, path), text);
+};
+const all = (dir) =>
+  fs
+    .readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1))
+    .sort();
+
+let count = 0;
+const page = () => `${one(["", "blog/", "b/"])}${one(["a", "b", "c", "d"])}`;
+const file = () => `${one(["", "blog/"])}${one(["f", "g"])}.${one(["pdf", "svg"])}`;
+const text = () => {
+  const draft = !random(3);
+  const head = `---\ntitle: T${++count}\ndraft: ${draft}\nlayout: ${one(["main", "list"])}\n---\n`;
+  return `${head}${draft ? "SECRET " : ""}[a](/${page()}.md) [f](/${file()}) ![g](/${file()})\n`;
+};
+const CHANGES = {
+  page: () => write(`src/pages/${page()}${one(["", "", ".fr"])}.md`, text()),
+  file: () => write(`src/pages/${file()}`, `${random(5)}`),
+  remove: () => {
+    const files = all(join(site, "src/pages"));
+    if (files.length > 3) fs.rmSync(join(site, "src/pages", one(files)));
+  },
+  layout: () =>
+    write(
+      "src/layouts/main.html",
+      `${++count}{{ each m in menu }}{{ m.path }};{{ end }}{{ raw body }}${one(["", '<img src="/f.svg">'])}`,
+    ),
+  output: () => {
+    const files = all(join(site, "dist"));
+    if (files.length) fs.rmSync(join(site, "dist", one(files)));
+  },
+  state: () => fs.rmSync(join(site, ".plumelet", one(["linked", "drafts"])), { force: true }),
+  nothing: () => {},
+};
+write(
+  "routes.config.json",
+  JSON.stringify({
+    basePath: { en: "/en", fr: "/fr" },
+    routes: [
+      {
+        section: "S",
+        pages: [
+          { key: "blog/a", title: "A" },
+          { key: "b", title: "B" },
+        ],
+      },
+    ],
+  }),
+);
+write("site.json", '{ "search": true }');
+for (const locale of ["en", "fr"]) write(`src/data/${locale}.json`, "{}");
+write("src/layouts/list.html", "{{ each p in pages blog }}{{ p.title }} {{ end }}{{ raw body }}");
+CHANGES.layout();
+for (const path of ["a", "blog/a"]) write(`src/pages/${path}.md`, text());
+
+const dev = async () => {
+  const server = spawn(program, ["dev", site, "--port", "0"], {
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  await new Promise((done) => server.stdout.on("data", (data) => /http/.test(data) && done()));
+  const ended = new Promise((done) => server.on("exit", done));
+  server.kill();
+  await ended;
+};
+let builds = 0,
+  bad = 0;
+for (const end = Date.now() + seconds * 1000; Date.now() < end && !bad; builds++) {
+  const names = Array.from({ length: 1 + random(3) }, () => one(Object.keys(CHANGES)));
+  const isDev = builds > 0 && !random(3);
+  if (builds) for (const change of names) CHANGES[change]();
+  if (isDev) await dev();
+  if (isDev && random(2)) CHANGES[(names[names.length] = one(Object.keys(CHANGES)))]();
+  const { status, stderr } = spawnSync(program, [site], { encoding: "utf8" });
+  fs.rmSync(other, { recursive: true, force: true });
+  fs.cpSync(site, other, {
+    recursive: true,
+    filter: (path) => path !== join(site, "dist") && path !== join(site, ".plumelet"),
+  });
+  spawnSync(program, [other]);
+  const [a, b] = [site, other].map((dir) =>
+    all(join(dir, "dist")).map((path) => [path, fs.readFileSync(join(dir, "dist", path), "utf8")]),
+  );
+  const secret = b.concat(a).filter(([, content]) => content.includes("SECRET"));
+  if (status !== 0 || secret.length || JSON.stringify(a) !== JSON.stringify(b)) {
+    bad = 1;
+    const [x, y] = [a, b].map((list) => new Set(list.map((entry) => entry.join("\n"))));
+    console.log({ names, isDev, status, stderr, secret });
+    console.log("here", [...x].filter((entry) => !y.has(entry)).slice(0, 3));
+    console.log("new", [...y].filter((entry) => !x.has(entry)).slice(0, 3));
+    console.log(`see ${work}`);
+  }
+}
+console.log(`${builds} builds as of nothing${bad ? ", but for the last" : ""}`);
+if (!bad) fs.rmSync(work, { recursive: true });
+process.exit(bad);

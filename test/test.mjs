@@ -230,6 +230,57 @@ test("a partial at a place in the body, the section, and \\u in JSON", () => {
   assert.match(page("en/guide/one.html"), /^<p>no place<\/p> \|.*\|guide\|/);
 });
 
+test("drafts are not in a build, and nothing there tells of them", async () => {
+  const draft = "---\ntitle: Hidden thing\ndraft: true\n---\nsecret ![s](s.svg)\n";
+  const { dir, page, edit } = site({
+    "site.json": '{ "siteUrl": "https://a.b", "search": true }',
+    "routes.config.json": JSON.stringify({
+      basePath: { en: "/en", fr: "/fr" },
+      routes: [
+        { section: "S", pages: [{ key: "blog/one", title: "Hidden thing" }, { key: "about" }] },
+      ],
+    }),
+    "src/layouts/main.html":
+      "{{ each p in pages blog }}{{ p.title }};{{ end }}{{ each m in menu }}{{ m.title }};{{ end }}{{ raw body }}",
+    "src/pages/about.md": "# About\n",
+    "src/pages/blog/one.md": draft,
+    "src/pages/blog/two.md": "---\ntitle: Two\ndraft: false\n---\ntext\n",
+    "src/pages/blog/two.fr.md": draft,
+    "src/pages/blog/s.svg": "<svg>secret</svg>",
+  });
+  const hidden = () =>
+    files(join(dir, "dist")).filter((name) => /hidden|secret|blog\/one/i.test(name + page(name)));
+  const first = build(dir);
+  assert.equal(first.status, 0, first.out);
+  assert.match(first.out, /^2 drafts are left out/m);
+  assert.deepEqual(hidden(), []);
+  assert.match(page("en/about.html"), /^Two;/);
+  assert.match(page("fr/blog/two.html"), /text/, "the other language stands in");
+  assert.match(build(dir).out, /^0 pages made/m);
+  // It can be seen while it is written
+  const server = spawn(program, ["dev", dir, "--port", "0"]);
+  const url = await new Promise((done) => {
+    server.stdout.on("data", (data) => /http:\S+/.test(data) && done(/http:\S+/.exec(data)[0]));
+  });
+  assert.match(await (await fetch(`${url}/en/blog/one`)).text(), /secret/);
+  const ended = new Promise((done) => server.on("exit", done));
+  server.kill();
+  await ended;
+  assert.notDeepEqual(hidden(), []);
+  // And is gone with the next build, which changed nothing
+  assert.match(build(dir).out, /removed dist\/en\/blog\/one.html/);
+  assert.deepEqual(hidden(), []);
+  // Who links to it is told
+  edit({ "src/pages/about.md": "[one](blog/one.md)\n" });
+  assert.match(build(dir).out, /blog\/one.* does not exist: linked from about.md/);
+  edit({ "src/pages/blog/one.md": draft.replace("true", "false") });
+  assert.match(build(dir).out, /^1 draft is left out/m);
+  assert.match(page("en/blog/one.html"), /secret/);
+  edit({ "src/pages/blog/one.md": draft, "src/pages/about.md": "# About\n" });
+  build(dir);
+  assert.deepEqual(hidden(), []);
+});
+
 test("of the files next to pages, only those that a page has go online", () => {
   const { dir, page, edit } = site({
     "src/layouts/main.html": '{{ raw body }}<img src="/logo.svg">',
@@ -318,6 +369,7 @@ test("what a build made that did not end goes with its page too", () => {
   for (const name of ["b", "c"]) assert.ok(!existsSync(join(dir, `dist/en/${name}.html`)), name);
   assert.deepEqual(readdirSync(join(dir, ".plumelet")).sort(), [
     "assets",
+    "drafts",
     "extras",
     "images",
     "pages",

@@ -50,6 +50,7 @@ jobs:
           node test/highlight.mjs
           node test/diagrams.mjs 15
           node test/fuzz-dev.mjs 20
+          node test/fuzz-build.mjs 15
           node test/minify-js-check.mjs build/minify-check $(find node_modules/vite-ssr-i18n-basic/plugins node_modules/vite/dist -name "*.js" -size -100k)
           node test/minify-check.mjs build/minify-check 50000
       - name: Images are right, and broken ones do no harm

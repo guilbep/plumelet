@@ -167,6 +167,8 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 
 Markdown has notes: `!!! warning "Title"` and `??? question` (folded; `???+` is open) with their text indented by 4, and `> [!NOTE]`. They become `<div class="admonition warning">` and `<details>`; the styles are yours.
 
+A Markdown page with `draft: true` in its frontmatter is not in a build: no page, and nothing in lists, menus, sitemaps or the search. `plumelet dev` shows it. A draft in a public repository can still be read there.
+
 Images and documents can be next to the pages that show them: PNG, JPEG, WebP, AVIF, GIF, SVG, PDF, Office files, CSV, ZIP, sound and video. Only those go online that a page shows or links to; the build names the others once. Other kinds of files never do, and a link to one is reported.
 
 The search index is a list of pages, each with `path`, `title`, `section`, `group`, and `parts`: `[id, heading, text]`.
@@ -203,6 +205,7 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 | `plumelet.c` | pages, templates at work, links, files |
 | `plan.h` | layouts worked out before the pages |
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
+| `drafts.h` | pages that are not in a build yet |
 | `pictures.h`, `linked.h`, `images.c` | images: which to make, which of those next to pages to put online, and the JPEG and PNG encoders |
 | `docs.h`, `highlight.h`, `diagram.h` | notes, navigation, table of contents and search; colours for code; flowcharts |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |

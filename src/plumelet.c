@@ -244,7 +244,11 @@ static void load_routes(Json *routes, Json *sections[2], int depth) {
   }
 }
 
+static Names drafts;
+static void mix(uint64_t *all, uint64_t stamp);
+static void read_drafts(void);
 static void load_pages(Json *config) {
+  read_drafts();
   load_routes(get(config, S("routes")), (Json *[2]){0}, 0);
   List files = many_files_in("src/pages");
   room_for_pages(page_count + files.count);
@@ -255,6 +259,7 @@ static void load_pages(Json *config) {
       if (is_shown_beside(key)) push(&beside_pages, key);
       continue;
     }
+    if (!is_dev && drafts.list.count && found_in(&drafts, key) >= 0) continue;
     key.n -= markdown ? 3 : 5;
     for (int l = 0; l < locale_count && own < 0; l++) {
       if (key.n > locales[l].n && ends(key, locales[l]) && key.p[key.n - locales[l].n - 1] == '.') own = l;
@@ -272,6 +277,19 @@ static void load_pages(Json *config) {
       if (page->title[l].p) continue; // listed, without a path in this language
       page->path[l] = GLUE(bases[l], S("/"), same(key, S("index")) ? S("") : key);
     }
+  }
+  // Listed in routes.config.json, a draft would be in menus and sitemaps
+  for (size_t i = 0; i < drafts.list.count && !is_dev; i++) {
+    Str key = drafts.list.items[i];
+    mix(&shared_stamp, hash(key)); // without this file, its page may be back
+    key.n -= 3;
+    int own = -1;
+    for (int l = 0; l < locale_count && own < 0; l++) {
+      if (key.n > locales[l].n && ends(key, locales[l]) && key.p[key.n - locales[l].n - 1] == '.') own = l;
+    }
+    if (own >= 0) key.n -= locales[own].n + 1;
+    Page *page = find_page(key);
+    for (int l = 0; page && l < locale_count; l++) if (!page->file[l].n) page->path[l] = (Str){0};
   }
 }
 
@@ -378,6 +396,7 @@ static size_t read_fields(Str source, Fields *fields, Str file) {
     add_field(fields, (Str){line.p, colon - line.p}, value);
   }
 }
+#include "drafts.h"
 
 // From the frontmatter, or else the first `# heading`
 static Str title_of(Fields *fields, Str body, Str otherwise) {
@@ -1120,8 +1139,10 @@ static void make_page(Worker *w, Page *page) {
         source = as_str(w->source);
         source = with_notes(from(source, read_fields(source, &w->fields, read)), &w->noted);
         if (source.n && source.p[source.n - 1] != '\n') ((char *)source.p)[source.n++] = '\n';
-        convert(w, source);
+        if (!is_draft(&w->fields)) convert(w, source);
+        else if (add_draft(read, stamps[at]), is_dev) convert(w, source);
       }
+      if (!is_dev && is_draft(&w->fields)) continue; // all of it is made again, without this one
       now.title = title_of(&w->fields, source, page->key);
       Str layout = field(&w->fields, S("layout"));
       if (!layout.n) layout = default_layout;
@@ -1432,7 +1453,7 @@ static void make_assets(void) {
   else make_css(), copy_assets("js", "js");
   size_t images = asset_names.list.count;
   make_images(processors());
-  if (beside_pages.count && !make_all && !remake && !modified(LINKED)) remake = state_changed = 1, drop_state();
+  if (!make_all && !remake && (!modified(DRAFTS) || (beside_pages.count && !modified(LINKED)))) remake = state_changed = 1, drop_state();
   size_t after = asset_names.list.count;
   if (known) add_known();
   else copy_assets("markdown", "markdown"), keep_assets(images, after);
@@ -1458,6 +1479,7 @@ static int build(void) { // returns what the program does
   if (all_told && stamp_of(STATE, &(int64_t){0}) != state_stamp) all_told = 0; // another build wrote it
   struct timespec start, stop;
   clock_gettime(CLOCK_MONOTONIC, &start);
+  started_before(&start);
   md_start();
   shared_stamp = hash(S(VERSION));
   shared("routes.config.json");
@@ -1513,14 +1535,17 @@ static int build(void) { // returns what the program does
     made += workers[i].made;
     unchanged += workers[i].same;
   }
+  if (draft_found && !is_dev) write_drafts(), build_again(&start);
   if (makes_search && (made || state_changed)) write_search();
   publish_linked();
+  write_drafts();
   int problems = report(workers, threads);
   if (all_mistaken) shared_stamp = 0;
   if (made || state_changed || problems) write_file(STATE, page_list()), unlink(UNFINISHED);
   clock_gettime(CLOCK_MONOTONIC, &stop);
   printf("%d pages made, %d unchanged, in %.1f ms\n", made, unchanged,
          (stop.tv_sec - start.tv_sec) * 1e3 + (stop.tv_nsec - start.tv_nsec) / 1e6);
+  if (drafts.list.count && !is_dev) printf("%zu draft%s left out: `plumelet dev` shows %s\n", drafts.list.count, drafts.list.count > 1 ? "s are" : " is", drafts.list.count > 1 ? "them" : "it");
   if (not_drawn_in) {
     Str file = pages[(not_drawn_in - 1) / locale_count].file[(not_drawn_in - 1) % locale_count];
     printf("a diagram in src/pages/%.*s stays code: only flowcharts are drawn, without subgraphs\n", ARG(file));
