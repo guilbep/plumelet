@@ -481,6 +481,7 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
           p = to;
           break;
         }
+        if (stop && p[1] == '/' && p[2] == '/' && !address_end(p)) return UNSURE; // `[http://](x)` is no link
         *o++ = c;
         p++;
         break;

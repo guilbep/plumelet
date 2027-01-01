@@ -504,6 +504,7 @@ static Value variable(Build *b, Var *vars, Str name) {
     if (!same(v->name, name)) continue;
     if (v->value.kind != THING) return v->value;
     Item *item = v->value.thing;
+    if (!rest.n) fail("%s: %.*s is a page, not a text: {{ %.*s.title }} is its title", b->file, ARG(name), ARG(name));
     if (same(rest, S("title"))) return constant(item->title);
     if (same(rest, S("path"))) return constant(item->path);
     if (same(rest, S("key"))) return constant(item->key);
@@ -660,7 +661,6 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
           break;
         }
         Value v = evaluate(b, vars, is_raw ? rest : node->text);
-        if (v.kind == THING) fail("%s: {{ %.*s }} is not a text", b->file, ARG(node->text));
         if (v.kind == F_BODY && b->inner) { // the other template goes here
           size_t shift = out->count;
           for (size_t i = 0; i < b->inner->count; i++) {

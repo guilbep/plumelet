@@ -211,6 +211,25 @@ test("addresses in a text end where md4c ends them", () => {
   );
 });
 
+test("a partial at a place in the body, the section, and \\u in JSON", () => {
+  const { dir, page } = site({
+    "src/data/en.json":
+      '{"fox":"\\u00e9 \\ud83e\\udd8a \\u20ac \\u0041\\n\\t\\/","names":{"en":"English","fr":"French"},"list":["a","b"]}',
+    "src/partials/box.html": "<b>{{ t list.1 }}</b>",
+    "src/layouts/main.html":
+      "{{ body with box at '[here]' }}|{{ t fox }}|{{ page.section }}|{{ each l in languages }}{{ t names.[l] }},{{ end }}",
+    "src/pages/about.md": "before [here] after\n",
+    "src/pages/guide/one.md": "no place\n",
+  });
+  const { status, out } = build(dir);
+  assert.equal(status, 0, out);
+  assert.equal(
+    page("en/about.html"),
+    "<p>before <b>b</b> after</p> |é 🦊 € A /|about|English,French,",
+  );
+  assert.match(page("en/guide/one.html"), /^<p>no place<\/p> \|.*\|guide\|/);
+});
+
 test("line ends of Windows", () => {
   const text =
     "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
@@ -825,11 +844,74 @@ test("mistakes are told, with the file", () => {
     ["{{ include nothing }}", /there is no src\/partials\/nothing.html/],
     ["{{ layout main }}", /layouts are inside each other/],
     ["{{ asset /assets/styles/x.css }}", /there is no asset/],
+    ["{{ end }}", /{{ end }} ends nothing/],
+    ["{{ each x of pages }}{{ end }}", /{{ each x in … }} expected/],
+    ["{{ each x in pages }}{{ else }}{{ end }}", /{{ each }} has no {{ else }}/],
+    ["{{ each x in title }}{{ end }}", /{{ each }} goes through languages.*not "title"/],
+    ["{{ each x in menu }}{{ x }}{{ end }}", /x is a page, not a text: {{ x.title }} is its title/],
+    ["{{ here xx }}", /there is no language "xx"/],
+    ["{{ nav.x }}", /nav has no "x"/],
+    ["{{ t hello name }}", /name='value' expected/],
+    ["{{ url title }}", /title/],
+    ["{{ body with box in 'x' }}", /{{ body with box in 'x' }} is not understood/],
+    ["{{ title title }}", /is not understood/],
   ]) {
     const result = build(site({ "src/layouts/main.html": template }).dir);
     assert.equal(result.status, 1, template);
     assert.match(result.out, message);
   }
+  const routes = (value) => ({ "routes.config.json": JSON.stringify(value) });
+  const basePath = { en: "/en", fr: "/fr" };
+  const about = { key: "about", path: { en: "/about", fr: "/a" } };
+  const settings = (value) => ({ "site.json": JSON.stringify(value) });
+  for (const [changes, message] of [
+    [
+      { "src/partials/a.html": "{{ include a }}", "src/layouts/main.html": "{{ include a }}" },
+      /include each other/,
+    ],
+    [
+      { "src/pages/about.html": "x" },
+      /src\/pages\/about\.\w+: there is a .md and a .html for this page/,
+    ],
+    [{ "src/pages/about.md": "---\nwrong\n---\n" }, /about.md: "wrong" is not `name: value`/],
+    [{ "src/data/en.json": '{"a" 1}' }, /src\/data\/en.json is not valid JSON near "}"/],
+    [{ "src/data/en.json": '{"a": 1} x' }, /en.json is not valid JSON/],
+    [{ "src/data/en.json": '{"a": "b' }, /en.json is not valid JSON/],
+    [{ "src/data/en.json": '{"a": "\\x"}' }, /en.json is not valid JSON/],
+    [{ "src/data/en.json": "[".repeat(200) }, /en.json is not valid JSON/],
+    [settings({ redirects: { "/old": 1 } }), /a redirect is "\/old": "\/new"/],
+    [settings({ redirects: { "/en/about": "/en" } }), /there is a page at \/en\/about/],
+    [routes({ routes: [about] }), /routes.config.json has no basePath/],
+    [routes({ basePath, routes: [{ pages: [about] }] }), /`pages` needs a `section`/],
+    [
+      routes({
+        basePath,
+        routes: [{ section: "a", pages: [{ section: "b", pages: [{ section: "c", pages: [] }] }] }],
+      }),
+      /sections are at most two levels deep/,
+    ],
+  ]) {
+    const result = build(site(changes).dir);
+    assert.equal(result.status, 1, JSON.stringify(changes));
+    assert.match(result.out, message);
+  }
+  for (const [args, message] of [
+    [["preview", site({}).dir], /there is no dist here/],
+    [["preview", site({}).dir, "--port", "70000"], /70000 is no port/],
+    [["preview", site({}).dir, "--port", "8x"], /8x is no port/],
+    [[work], /there is no routes.config.json here/],
+  ]) {
+    const { status, stderr } = spawnSync(program, args, { encoding: "utf8", timeout: 20000 });
+    assert.equal(status, 1, args.join(" "));
+    assert.match(stderr, message);
+  }
+  // `new` leaves a folder with files as it is
+  const full = site({}).dir;
+  const before = files(full);
+  const { status, stderr } = spawnSync(program, ["new", full], { encoding: "utf8" });
+  assert.equal(status, 1);
+  assert.match(stderr, /has files already/);
+  assert.deepEqual(files(full), before);
   const { dir } = site({ "src/pages/about.md": "---\ntags: [a, b]\n---\n" });
   assert.match(build(dir).out, /src\/pages\/about.md: this value is not supported/);
 });
