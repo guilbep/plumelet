@@ -680,6 +680,28 @@ test("code gets colours, and keeps its text", () => {
   );
 });
 
+test("flowcharts are drawn, and other diagrams stay code", () => {
+  const { dir, page } = site({
+    "site.json": '{"diagrams":true}',
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/about.md":
+      '```mermaid\ngraph LR\n  a[One] -->|yes| b{Two & 3}\n```\n\n[x](/en/about)\n\n```mermaid\npie\n  "a": 1\n```\n',
+  });
+  const { status, out } = build(dir);
+  assert.equal(status, 0);
+  assert.match(out, /a diagram in src\/pages\/about.md stays code/);
+  const html = page("en/about.html");
+  assert.match(
+    html,
+    /<div class="diagram" style="overflow-x:auto"><svg [^>]*aria-label="One → yes: Two &amp; 3"/,
+  );
+  assert.match(
+    html,
+    />One<\/text>.*>Two &amp; 3<\/text>.*>yes<\/text><\/svg><\/div> <p><a href="\/en\/about">x<\/a>/,
+  );
+  assert.match(html, /<pre><code class="language-mermaid">pie\n/);
+});
+
 test("pages can be folders", () => {
   const { dir, page, edit } = site({
     ...docs,

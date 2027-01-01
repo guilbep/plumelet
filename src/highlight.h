@@ -4,6 +4,7 @@
 // at grammar: what it is not sure about stays as it is.
 #pragma once
 #include "base.h"
+#include "diagram.h"
 
 typedef struct {
   const char *names, *words; // with spaces around each
@@ -158,26 +159,47 @@ static void highlight_code(Buf *out, Str s, const Language *is) {
   add(out, from(s, done));
 }
 
+static int highlights, draws; // what site.json asks for
+static size_t not_drawn_in; // the last page with a diagram that stays code, as `making`
+
+static int draw_code(Buf *out, Str code) { // code as the converter wrote it
+  Buf plain = {0};
+  size_t size;
+  for (size_t i = 0; i < code.n; i += size) add_char(&plain, char_at(code, i, &size));
+  int is_drawn = draw_diagram(out, as_str(plain));
+  free(plain.p);
+  return is_drawn;
+}
+
 // All code in some HTML. `shifts`: how much further on what comes after each is now
 typedef struct { size_t at, more; } Shift;
-static int highlight(Buf *html, Buf *out, Shift **shifts, size_t *shift_count, size_t *shift_room) {
+static int change_code(Buf *html, Buf *out, Shift **shifts, size_t *shift_count, size_t *shift_room) {
   static const char START[] = "<pre><code class=\"language-", END[] = "</code></pre>";
   const char *p = html->p, *end = p + html->n, *kept = p;
   *shift_count = 0, out->n = 0;
   while ((p = memmem(p, end - p, START, sizeof(START) - 1))) {
+    const char *start = p;
     p += sizeof(START) - 1;
     const char *quote = memchr(p, '"', end - p), *code = quote + 2;
     if (!quote || code > end) break;
-    const Language *is = quote[1] == '>' ? language_named((Str){p, quote - p}) : NULL;
+    const Language *is = highlights && quote[1] == '>' ? language_named((Str){p, quote - p}) : NULL;
+    int is_diagram = draws && quote[1] == '>' && same((Str){p, quote - p}, S("mermaid"));
     const char *stop = memchr(code, '<', end - code); // there is none in it: then somebody else wrote this HTML
     if (!stop) break;
     p = stop;
-    if (!is || (size_t)(end - stop) < sizeof(END) - 1 || memcmp(stop, END, sizeof(END) - 1)) continue;
-    add(out, (Str){kept, code - kept});
-    highlight_code(out, (Str){code, stop - code}, is);
-    kept = stop;
+    if ((!is && !is_diagram) || (size_t)(end - stop) < sizeof(END) - 1 || memcmp(stop, END, sizeof(END) - 1)) continue;
+    size_t before = out->n;
+    if (is_diagram) {
+      add(out, (Str){kept, start - kept});
+      if (!draw_code(out, (Str){code, stop - code})) { out->n = before, not_drawn_in = making; continue; }
+      kept = stop + sizeof(END) - 1;
+    } else {
+      add(out, (Str){kept, code - kept});
+      highlight_code(out, (Str){code, stop - code}, is);
+      kept = stop;
+    }
     if (*shift_count == *shift_room) *shifts = realloc(*shifts, (*shift_room = *shift_room * 2 + 16) * sizeof(Shift));
-    (*shifts)[(*shift_count)++] = (Shift){stop - html->p, out->n - (stop - html->p)};
+    (*shifts)[(*shift_count)++] = (Shift){kept - html->p, out->n - (kept - html->p)};
   }
   if (!*shift_count) return 0;
   add(out, (Str){kept, end - kept});
