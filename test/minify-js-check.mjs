@@ -1,19 +1,13 @@
 // node test/minify-js-check.mjs <program> <files…>: a script means the same
 // once minified natively: Oxc makes the same of both.
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { minify } from "vite";
+import { run } from "./run.mjs";
 
 const [program, ...files] = process.argv.slice(2);
 const texts = files.map((file) => readFileSync(file, "utf8"));
-const { stdout, status, signal, stderr } = spawnSync(program, ["js"], {
-  input: texts.map((text) => `${text}\0`).join(""),
-  maxBuffer: 1e9,
-  timeout: 60000,
-});
-if (status !== 0) throw new Error(`${program} js: ${signal ?? status} ${stderr}`);
+const results = run(program, "js", texts);
 console.log(`${texts.length} scripts minified natively; now Oxc`);
-const results = stdout.toString().split("\0");
 let bad = 0,
   checked = 0,
   left = 0,

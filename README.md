@@ -2,8 +2,16 @@
 
 Makes a website from Markdown and templates, in several languages. It is one program of 2 MB, in C with some assembly: no Node, no packages. It makes the same site as [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic), some 20 times faster.
 
+On Linux (`linux-x64`, `linux-arm64`) or a Mac with an Apple chip (`macos-arm64`), download the program. It needs nothing else:
+
 ```sh
-./build.sh                          # makes build/plumelet: needs a C compiler
+curl -L https://github.com/guilbep/plumelet/releases/latest/download/plumelet-linux-x64.tar.gz | tar xz plumelet
+sudo mv plumelet /usr/local/bin/
+```
+
+Or make it from here, with a C compiler: `./build.sh` makes `build/plumelet`.
+
+```sh
 plumelet new my-site                # a small site to start from
 plumelet dev my-site                # shows it, and each change to it
 plumelet my-site                    # makes the site, in my-site/dist
@@ -127,6 +135,10 @@ In `vendor/` is code of others, part of the program:
 | [libwebp](https://chromium.googlesource.com/webm/libwebp) 1.6.0 | BSD | makes WebP: the encoder alone |
 | [libdeflate](https://github.com/ebiggers/libdeflate) 1.27 | MIT | packs PNG |
 | [stb_image](https://github.com/nothings/stb) 2.34 | public domain | reads PNG and JPEG |
+
+## Releasing
+
+Change `VERSION` in `src/plumelet.c` in a pull request. Once it is merged: *Actions > Release > Run workflow*, on `main`. It makes the programs on each kind of machine, tests them, and puts them in a release.
 
 ## Working on it
 

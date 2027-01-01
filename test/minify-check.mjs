@@ -1,9 +1,9 @@
 // node test/minify-check.mjs <program> [count]: random HTML and CSS, minified
 // natively and by the plugin, has to be the same. (Without the spaces that only
 // Unicode has: JavaScript's \s drops those too, HTML and CSS see text in them.)
-import { spawnSync } from "node:child_process";
 import { minifyCss } from "../node_modules/vite-ssr-i18n-basic/plugins/utils/minify-assets.js";
 import { minifyHtml } from "../node_modules/vite-ssr-i18n-basic/plugins/utils/minify-html.js";
+import { run } from "./run.mjs";
 
 const [program, count = 100000] = process.argv.slice(2);
 const PARTS = {
@@ -25,14 +25,7 @@ for (const [kind, js] of [
       () => parts[Math.floor(Math.random() * parts.length)],
     ).join(""),
   );
-  const { stdout, stderr, status, signal } = spawnSync(program, [kind], {
-    input: texts.map((text) => `${text}\0`).join(""),
-    maxBuffer: 1e9,
-    timeout: 60000,
-    env: { ...process.env, ASAN_OPTIONS: "detect_leaks=0" },
-  });
-  if (status !== 0) throw new Error(`${program} ${kind}: ${signal ?? status} ${stderr}`);
-  const results = stdout.toString().split("\0");
+  const results = run(program, kind, texts);
   const different = texts
     .filter((text, i) => js(text) !== results[i])
     .sort((a, b) => a.length - b.length);
