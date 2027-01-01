@@ -1,5 +1,5 @@
-// node native/fuzz-site.mjs [seconds] [program]: sites with random mistakes.
-// `site-check` has to build them, with the same pages both ways, or say what is
+// node test/fuzz-site.mjs [seconds] [program]: sites with random mistakes.
+// `plumelet-check` has to build them, with the same pages both ways, or say what is
 // wrong; a crash or a difference stops this.
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -7,10 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const template = join(dirname(here), "create/template");
-const [seconds = 20, program = join(here, "build/site-check")] = process.argv.slice(2);
-const work = mkdtempSync(join(tmpdir(), "native-fuzz-"));
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const [seconds = 20, program = join(root, "build/plumelet-check")] = process.argv.slice(2);
+const work = mkdtempSync(join(tmpdir(), "plumelet-fuzz-"));
 const FILES = [
   "routes.config.json",
   "site.json",
@@ -89,8 +88,7 @@ const PARTS = [
 const random = (n) => Math.floor(Math.random() * n);
 const original = {};
 const dir = join(work, "site");
-cpSync(template, dir, { recursive: true });
-cpSync(join(here, "starter"), dir, { recursive: true });
+cpSync(join(root, "starter"), dir, { recursive: true });
 for (const name of FILES) original[name] = readFileSync(join(dir, name), "utf8");
 
 const stop = Date.now() + seconds * 1000;

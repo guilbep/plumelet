@@ -1,4 +1,4 @@
-// node native/test.mjs [program]: the native builder makes what the plugin
+// node test/test.mjs [program]: Plumelet makes what the plugin
 // makes, and rebuilds what it has to.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -19,10 +19,10 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const root = dirname(here);
-const program = resolve(process.env.SITE ?? join(here, "build/site"));
-const work = mkdtempSync(join(tmpdir(), "native-site-"));
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const plugin = join(root, "node_modules/vite-ssr-i18n-basic");
+const program = resolve(process.env.PLUMELET ?? join(root, "build/plumelet"));
+const work = mkdtempSync(join(tmpdir(), "plumelet-site-"));
 after(() => rmSync(work, { recursive: true }));
 
 // A file of the same instant as its output counts as newer (clocks of file
@@ -74,28 +74,18 @@ const made = ({ out }) => Number(/(\d+) pages made/.exec(out)?.[1]);
 
 test("the starter is byte for byte the plugin's", () => {
   const reference = join(work, "reference");
-  cpSync(join(root, "create/template"), reference, { recursive: true });
+  cpSync(join(plugin, "create/template"), reference, { recursive: true });
   mkdirSync(join(reference, "node_modules"));
-  symlinkSync(root, join(reference, "node_modules/vite-ssr-i18n-basic"));
+  symlinkSync(plugin, join(reference, "node_modules/vite-ssr-i18n-basic"));
   symlinkSync(join(root, "node_modules/vite"), join(reference, "node_modules/vite"));
-  const plugin = spawnSync(process.execPath, [join(root, "create/index.js"), "build"], {
+  const made = spawnSync(process.execPath, [join(plugin, "create/index.js"), "build"], {
     cwd: reference,
     encoding: "utf8",
   });
-  assert.equal(plugin.status, 0, plugin.stderr);
+  assert.equal(made.status, 0, made.stderr);
 
   const dir = join(work, "starter");
-  for (const name of [
-    "public",
-    "routes.config.json",
-    "src/data",
-    "src/assets",
-    "src/pages/about.md",
-    "src/pages/about.fr.md",
-  ]) {
-    cpSync(join(root, "create/template", name), join(dir, name), { recursive: true });
-  }
-  cpSync(join(here, "starter"), dir, { recursive: true });
+  cpSync(join(root, "starter"), dir, { recursive: true });
   assert.equal(build(dir).status, 0);
   assert.deepEqual(files(join(dir, "dist")), files(join(reference, "dist")));
   for (const name of files(join(dir, "dist"))) {
@@ -273,7 +263,9 @@ test("dev serves the site, and pages reload after a change", async () => {
   );
   assert.equal(other.statusCode, 403);
 
-  const events = (await get("/.site/events")).body.pipeThrough(new TextDecoderStream()).getReader();
+  const events = (await get("/.plumelet/events")).body
+    .pipeThrough(new TextDecoderStream())
+    .getReader();
   edit({ "src/pages/about.md": "# Changed\n" });
   assert.equal((await events.read()).value, "data: reload\n\n");
   assert.match(await (await get("/en/about")).text(), /Changed/);

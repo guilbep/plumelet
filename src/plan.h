@@ -1,5 +1,5 @@
 // plan.h: layouts as the few pieces that do not change from page to page, with
-// their text minified and their links rewritten once. Included by site.c.
+// their text minified and their links rewritten once. Included by plumelet.c.
 //
 // To minify a layout before its values are known is only right if they cannot
 // change how the text around them is read. So the place of each value, `if` and

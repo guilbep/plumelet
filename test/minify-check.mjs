@@ -1,9 +1,9 @@
-// node native/minify-check.mjs <program> [count]: random HTML and CSS, minified
+// node test/minify-check.mjs <program> [count]: random HTML and CSS, minified
 // natively and by the plugin, has to be the same. (Without the spaces that only
 // Unicode has: JavaScript's \s drops those too, HTML and CSS see text in them.)
 import { spawnSync } from "node:child_process";
-import { minifyCss } from "../plugins/utils/minify-assets.js";
-import { minifyHtml } from "../plugins/utils/minify-html.js";
+import { minifyCss } from "../node_modules/vite-ssr-i18n-basic/plugins/utils/minify-assets.js";
+import { minifyHtml } from "../node_modules/vite-ssr-i18n-basic/plugins/utils/minify-html.js";
 
 const [program, count = 100000] = process.argv.slice(2);
 const PARTS = {

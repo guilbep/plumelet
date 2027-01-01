@@ -6,7 +6,7 @@
 #define _GNU_SOURCE
 #include "markdown.h"
 #include "letters.h"
-#include "vendor/md4c/md4c-html.h"
+#include "../vendor/md4c/md4c-html.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

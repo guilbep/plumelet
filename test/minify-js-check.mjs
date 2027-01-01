@@ -1,4 +1,4 @@
-// node native/minify-js-check.mjs <program> <files…>: a script means the same
+// node test/minify-js-check.mjs <program> <files…>: a script means the same
 // once minified natively: Oxc makes the same of both.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";

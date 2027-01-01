@@ -1,4 +1,4 @@
-// site.c: builds a site with the folders of vite-ssr-i18n-basic, natively.
+// plumelet.c: builds a site with the folders of vite-ssr-i18n-basic, natively.
 //
 //   site [folder] [--all]
 //   site dev [folder] [--port 5173]    serves it, and builds at each change
@@ -1015,7 +1015,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[i], "--all")) make_all = 1;
     else if (i == 1 && !strcmp(argv[i], "dev")) is_dev = 1;
     else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
-    else if (argv[i][0] == '-') fail("usage: site [dev] [folder] [--all] [--port 5173]");
+    else if (argv[i][0] == '-') fail("usage: plumelet [dev] [folder] [--all] [--port 5173]");
     else folder = argv[i];
   }
   if (chdir(folder)) fail("%s: %s", folder, strerror(errno));

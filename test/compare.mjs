@@ -1,9 +1,12 @@
 // compare.mjs: the C converters give what the plugin does, byte for byte.
-//   node native/compare.mjs <fuzz program> [random pages] [files…]
+//   node test/compare.mjs <fuzz program> [random pages] [files…]
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { minifyHtml } from "../plugins/utils/minify-html.js";
-import { MarkdownRenderer, parseFrontmatter } from "../plugins/utils/markdown.js";
+import { minifyHtml } from "../node_modules/vite-ssr-i18n-basic/plugins/utils/minify-html.js";
+import {
+  MarkdownRenderer,
+  parseFrontmatter,
+} from "../node_modules/vite-ssr-i18n-basic/plugins/utils/markdown.js";
 
 const [program, count = "20000", ...files] = process.argv.slice(2);
 const run = (command, input) => {

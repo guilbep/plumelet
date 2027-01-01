@@ -1,4 +1,4 @@
-// node native/bench.mjs [pages]: how long the native builder takes, with its
+// node test/bench.mjs [pages]: how long Plumelet takes, with its
 // assembly and without, and the plugin's own build command, on the same pages.
 // The pages are those of bench/compare.js, which has the other generators.
 import { spawnSync } from "node:child_process";
@@ -18,9 +18,9 @@ import { fileURLToPath } from "node:url";
 
 const ROUNDS = 7;
 const count = Number(process.argv[2] ?? 1000);
-const here = dirname(fileURLToPath(import.meta.url));
-const root = dirname(here);
-const work = mkdtempSync(join(tmpdir(), "native-bench-"));
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const vite = join(root, "node_modules/vite-ssr-i18n-basic");
+const work = mkdtempSync(join(tmpdir(), "plumelet-bench-"));
 
 const words = { "": ["Page", "Some text"], ".fr": ["Page française", "Du texte"] };
 const markdown = (i, [title, text]) =>
@@ -47,13 +47,13 @@ const answer = ${i + n};
 const native = join(work, "native");
 const plugin = join(work, "plugin");
 for (const dir of [native, plugin]) {
-  cpSync(join(root, "create/template"), dir, { recursive: true });
+  cpSync(join(vite, "create/template"), dir, { recursive: true });
   for (let i = 0; i < count; i++) {
     for (const [end, text] of Object.entries(words))
       writeFileSync(join(dir, `src/pages/page-${i}${end}.md`), markdown(i, text));
   }
 }
-cpSync(join(here, "starter"), native, { recursive: true });
+cpSync(join(root, "starter"), native, { recursive: true });
 // The plugin can also make only what changed, when asked to
 const config = join(plugin, "vite.config.js");
 writeFileSync(
@@ -61,20 +61,20 @@ writeFileSync(
   readFileSync(config, "utf8").replace("createMultiLocalePlugin({", "$& incremental: true,"),
 );
 mkdirSync(join(plugin, "node_modules"));
-symlinkSync(root, join(plugin, "node_modules/vite-ssr-i18n-basic"));
+symlinkSync(vite, join(plugin, "node_modules/vite-ssr-i18n-basic"));
 symlinkSync(join(root, "node_modules/vite"), join(plugin, "node_modules/vite"));
 
 const builders = {
   "plugin, its build command": {
     dir: plugin,
-    command: [process.execPath, join(root, "create/index.js"), "build"],
+    command: [process.execPath, join(vite, "create/index.js"), "build"],
   },
-  "native, without assembly": {
+  "Plumelet, without assembly": {
     dir: native,
-    command: [join(here, "build/site")],
+    command: [join(root, "build/plumelet")],
     env: { NO_ASSEMBLY: "1" },
   },
-  native: { dir: native, command: [join(here, "build/site")] },
+  Plumelet: { dir: native, command: [join(root, "build/plumelet")] },
 };
 const run = ({ dir, command: [program, ...args], env }) => {
   const start = process.hrtime.bigint();
@@ -93,7 +93,7 @@ console.log("| | First build | One page edited | Nothing changed |\n| - | - | - 
 for (const [name, builder] of Object.entries(builders)) {
   const times = [[], [], []];
   for (let round = 0; round < ROUNDS; round++) {
-    for (const folder of ["dist", ".site", "node_modules/.vite"])
+    for (const folder of ["dist", ".plumelet", "node_modules/.vite"])
       rmSync(join(builder.dir, folder), { recursive: true, force: true });
     times[0].push(run(builder));
     writeFileSync(
@@ -107,7 +107,7 @@ for (const [name, builder] of Object.entries(builders)) {
 }
 console.log("\nThe Markdown converters alone, on one core:");
 const pages = readdirSync(join(native, "src/pages")).filter((name) => name.endsWith(".md"));
-const { stdout } = spawnSync(join(here, "build/bench"), pages, {
+const { stdout } = spawnSync(join(root, "build/bench"), pages, {
   cwd: join(native, "src/pages"),
   encoding: "utf8",
 });

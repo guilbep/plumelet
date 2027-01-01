@@ -36,7 +36,7 @@ static void fail(const char *format, ...) {
   exit(1);
 }
 
-#ifdef __TINYC__ // it has none, so site.c starts no threads with it
+#ifdef __TINYC__ // it has none, so plumelet.c starts no threads with it
 #define PER_THREAD
 static int set_once(int *flag) { return (*flag)++; }
 #define SET_ONCE(flag) set_once(&(flag))

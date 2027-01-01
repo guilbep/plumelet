@@ -1,5 +1,5 @@
-// dev.h: `site dev`: builds, serves dist/ on this machine alone, builds again
-// at each change, and has the open pages reload. Included by site.c.
+// dev.h: `plumelet dev`: builds, serves dist/ on this machine alone, builds again
+// at each change, and has the open pages reload. Included by plumelet.c.
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -16,7 +16,7 @@
 static const char RELOAD[] =
   "<script>(() => {\n"
   "  let lost;\n"
-  "  const events = new EventSource('/.site/events');\n"
+  "  const events = new EventSource('/.plumelet/events');\n"
   "  events.onopen = () => lost && location.reload();\n"
   "  events.onerror = () => { lost = true; };\n"
   "  events.onmessage = ({ data }) => {\n"
@@ -95,7 +95,7 @@ static void answer(Connection *c) { // c->request is complete
     add(&body, S("This server is for this machine alone.\n"));
   } else if (!is_head && !same(method, S("GET"))) {
     status = "405 Method Not Allowed";
-  } else if (same(path, S("/.site/events"))) {
+  } else if (same(path, S("/.plumelet/events"))) {
     send_all(c->fd, S("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n"));
     c->listens = 1;
     if (build_error.n) send_event(c->fd, build_error);

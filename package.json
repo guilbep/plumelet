@@ -1,0 +1,15 @@
+{
+  "private": true,
+  "description": "Only for the tests: they compare with vite-ssr-i18n-basic. Plumelet itself needs none of this.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/test.mjs",
+    "lint": "oxlint --deny-warnings src test && oxfmt --check src/*.mjs test/*.mjs"
+  },
+  "devDependencies": {
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
+    "vite": "8.4.6",
+    "vite-ssr-i18n-basic": "4.3.0"
+  }
+}

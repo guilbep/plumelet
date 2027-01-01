@@ -1,5 +1,5 @@
 // checks.h: mistakes that leave a page looking fine: translations that are
-// missing, and links to nothing. As plugins/utils/site-checks.js.
+// missing, and links to nothing. As the plugin does.
 #pragma once
 
 #define MOST_SHOWN 20

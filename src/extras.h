@@ -1,5 +1,5 @@
 // extras.h: what a site gets besides its pages: sitemaps, 404 pages, web
-// manifests, the redirect to a visitor's language. Included by site.c.
+// manifests, the redirect to a visitor's language. Included by plumelet.c.
 #include "pages.h"
 
 static Json *settings;
@@ -190,7 +190,7 @@ static Str output_in(Str line) {
 
 // ---- What the last build made: a line for each page, in STATE
 
-#define STATE ".site/pages"
+#define STATE ".plumelet/pages"
 
 static Str page_list(void) {
   Buf list = {0};

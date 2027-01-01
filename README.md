@@ -1,11 +1,11 @@
-# Native builder: an experiment
+# Plumelet
 
-The same site as the plugin makes, from a program in C with some assembly. No Node, no packages: one file of 1.4 MB. It is not part of the npm package.
+Makes a website from Markdown and templates, in several languages. It is one program of 1.4 MB, in C with some assembly: no Node, no packages. It makes the same site as [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic), some 20 times faster.
 
 ```sh
-native/build.sh                         # needs a C compiler
-native/build/site my-site               # makes my-site/dist
-native/build/site dev my-site           # serves it, and reloads pages at each change
+./build.sh                      # needs a C compiler
+build/plumelet my-site          # makes my-site/dist
+build/plumelet dev my-site      # serves it, and reloads pages at each change
 ```
 
 ## Speed
@@ -19,7 +19,7 @@ native/build/site dev my-site           # serves it, and reloads pages at each c
 | This, without assembly | 17.9 | 4.7 | 4.7 |
 | This | 17.5 | 5.2 | 4.4 |
 
-Starting any program takes 1.6 ms of that, and the disk most of the rest: a program that only creates 2,000 files of this size needs 7.6 ms. So with all four cores the assembly hardly shows in the whole; it does in the processor's time below. `node native/bench.mjs` measures the last three, and the Markdown converters alone:
+Starting any program takes 1.6 ms of that, and the disk most of the rest: a program that only creates 2,000 files of this size needs 7.6 ms. So with all four cores the assembly hardly shows in the whole; it does in the processor's time below. `node test/bench.mjs` measures the last three, and the Markdown converters alone:
 
 | One core, 2,002 files | ms | MB/s |
 | - | - | - |
@@ -59,7 +59,7 @@ Pages are `.md`, or `.html` templates in `src/pages`; layouts are in `src/layout
 {{ each post in pages blog }}<a href="{{ post.path }}">{{ post.title }}</a> {{ post.date }}{{ end }}
 ```
 
-All of the language is at the top of [template.h](template.h), and [starter/](starter) is the plugin's starter in it. `site.json` has the settings:
+All of the language is at the top of [template.h](src/template.h), and [starter/](starter) is a small site in it. `site.json` has the settings:
 
 | | |
 | - | - |
@@ -88,12 +88,17 @@ All of the language is at the top of [template.h](template.h), and [starter/](st
 
 ## Files
 
-| | |
+| In `src/` | |
 | - | - |
-| `site.c` | pages, templates at work, links, files |
+| `plumelet.c` | pages, templates at work, links, files |
 | `plan.h` | layouts worked out before the pages |
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |
 | `index-*.S` | the assembly: AVX-512, AVX2, ARM |
 | `html.h`, `base.h` | minifying; strings, files, JSON |
-| `vendor/md4c` | [md4c](https://github.com/mity/md4c) 0.5.3, MIT, with one line changed |
+
+`vendor/md4c` is [md4c](https://github.com/mity/md4c) 0.5.3, MIT, with one line changed.
+
+## Working on it
+
+`npm ci` installs what the tests compare with. Then `./build.sh`, and `npm test`. With [tcc](https://bellard.org/tcc/), `./build.sh dev` compiles all of it in 30 ms.
