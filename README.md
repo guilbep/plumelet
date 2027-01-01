@@ -97,7 +97,7 @@ What made the difference, in order:
 3. **Assembly for finding what matters in the text,** 64 bytes at a time: the program's own time went from 24 to 10 ms of processor.
 4. Less work at the start, and a static program: 1.5 ms of the 5 that a small edit takes.
 
-Other compilers and flags (Clang, `-march=native`, profile-guided) changed 10% at most. One thread per folder when making files, which looked sure to help, did not.
+Flags (`-march=native`, link-time) changed little. Clang 18 instead of gcc 13 makes a documentation site of 76 pages in 12 ms instead of 15, and the 2,000 pages as fast: `build.sh` takes it where it is. One thread per folder when making files, which looked sure to help, did not.
 
 ## Images
 
@@ -170,6 +170,8 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 ## How we know that it makes the same
 
 - Three sites, the starter, the 2,000 pages and a real one of 140, have HTML, sitemaps, manifests and stylesheets that are byte for byte the plugin's.
+- `unit.c` has the parts on their own, `cases.mjs` pages and the HTML that each has to give (`test/cases/`), and the 652 examples of CommonMark's specification.
+- `browser.mjs` uses the documentation site of `new --docs` in Chrome: search, menu, dark mode, copying, a phone's width; and changes files while `plumelet dev` shows them.
 - `fuzz` makes random pages, and compares the fast converter with md4c, and the assembly with C. `compare.mjs` compares both with the plugin.
 - `fuzz-site.mjs` builds sites with random mistakes in their templates, settings and pages.
 - `highlight.mjs` takes the colours out of random code again, which has to leave the same text.
@@ -218,4 +220,6 @@ Change `VERSION` in `src/plumelet.c` in a pull request. Once it is merged: *Acti
 
 ## Working on it
 
-`npm ci` installs what the tests compare with. Then `./build.sh`, and `npm test`. With [tcc](https://bellard.org/tcc/), `./build.sh dev` compiles all of it in 30 ms.
+`npm ci` installs what the tests compare with. Then `./build.sh`, and `npm test`. With [tcc](https://bellard.org/tcc/), `./build.sh dev` compiles all of it in 30 ms, to try things.
+
+After a change that is meant to change pages, `UPDATE=1 node test/cases.mjs` writes `test/cases/*.html` again: git then shows what is different. `npm run browser` needs Chrome.

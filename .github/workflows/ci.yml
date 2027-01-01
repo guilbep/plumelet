@@ -30,6 +30,12 @@ jobs:
             build/*.key
           key: libraries-${{ matrix.os }}-${{ hashFiles('build.sh', 'vendor/**') }}
       - run: ./build.sh && ./build.sh check
+      - run: build/unit
+      - run: node --test test/cases.mjs
+      - run: PLUMELET=build/plumelet-check node --test test/cases.mjs
+      - name: In Chrome, which the machine has
+        if: matrix.os == 'ubuntu-latest'
+        run: node --test test/browser.mjs
       - run: node --test test/test.mjs
       - run: PLUMELET=build/plumelet-check node --test test/test.mjs
       - name: The converters agree, with assembly and without, and with the plugin

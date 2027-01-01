@@ -6,7 +6,7 @@
 #                    making images smaller: `plumelet-dev`
 #   build.sh check   with AddressSanitizer and UndefinedBehaviorSanitizer, and
 #                    pages made both ways: `plumelet-check` and the programs of
-#                    the tests: `fuzz`, `minify-check`, `shrink`
+#                    the tests: `unit`, `fuzz`, `minify-check`, `shrink`
 #   build.sh package linux-x64
 #                    the optimized one with its licences, to download:
 #                    `plumelet-linux-x64.tar.gz`
@@ -64,6 +64,8 @@ files_of() { # folder, name
 
 case "${1:-release}" in
   release | package)
+    # clang, where it is: a documentation site of 76 pages takes 12 ms, and 15 with gcc 13
+    CC=${CC:-$(command -v clang || echo cc)}
     [ "$1" != package ] || export MACOSX_DEPLOYMENT_TARGET=12.0
     libraries libraries -O3
     ${CC:-cc} -O3 $same $static $CFLAGS src/plumelet.c src/images.c $markdown src/*.S build/libraries.a -lpthread -lm -o build/plumelet & a=$!
@@ -96,8 +98,9 @@ case "${1:-release}" in
     ${CC:-cc} $flags test/fuzz.c $markdown src/*.S -o build/fuzz & b=$!
     ${CC:-cc} -O2 -Isrc test/fuzz.c $markdown src/*.S -o build/fuzz-fast & e=$! # tries four times as many
     ${CC:-cc} $flags test/minify-check.c -o build/minify-check & c=$!
+    ${CC:-cc} $flags -w -Ibuild -DNO_IMAGES test/unit.c $markdown src/*.S -lpthread -lm -o build/unit & f=$!
     ${CC:-cc} $flags src/images.c test/shrink.c src/nearest-*.S build/libraries-check.a -lpthread -lm -o build/shrink & d=$!
-    all $a $b $c $d $e
+    all $a $b $c $d $e $f
     ;;
   *) echo "usage: build.sh [release|dev|check|package <name>]" >&2; exit 2 ;;
 esac
