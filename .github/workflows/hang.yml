@@ -1,0 +1,14 @@
+name: Hang
+on: { push: { branches: [claude/wonderful-cerf-bv8onf-hang] } }
+permissions: { contents: read }
+jobs:
+  hang:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: ./build.sh check
+      - run: bash hang.sh
