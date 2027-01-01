@@ -206,6 +206,24 @@ static void test_fields(void) { // and fields.mjs, next to the yaml package
   for (size_t i = 0; i < sizeof(not) / sizeof(*not); i++) SAME(fields_of(not[i]), "refused");
 }
 
+static void test_places(void) { // to go on from what is known gives the same as to start again
+  const char *const pieces[] = {"text ", "<", "p", ">", "</", "<a href=", "\"", "'", "x=y", " ", "/", "<!--", "--", "-->", "<!", "<title>", "</title>", "<pre>", "</pre", "<script>", "</script>", "&lt;", "é"};
+  uint32_t random = 7;
+  for (int round = 0; round < 20000; round++) {
+    Buf b = {0};
+    size_t known = 0;
+    for (int i = 0; i < 12; i++) {
+      random = random * 1664525 + 1013904223;
+      add(&b, str(pieces[(random >> 16) % (sizeof(pieces) / sizeof(*pieces))]));
+      if (place_after(as_str(b), &known) == place_at_end(as_str(b))) continue;
+      OK(!"the same place");
+      printf("  %.*s\n", ARG(as_str(b)));
+      break;
+    }
+    free(b.p);
+  }
+}
+
 static void test_markdown(void) {
   Markdown *m = md_new();
   int best = md_level;
@@ -253,7 +271,7 @@ static int read_pages(void) {
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "fields")) return read_pages();
   md_start();
-  test_texts(), test_json(), test_minify(), test_notes(), test_colours(), test_diagrams(), test_fields(), test_markdown();
+  test_texts(), test_json(), test_minify(), test_notes(), test_colours(), test_diagrams(), test_fields(), test_places(), test_markdown();
   printf("%d checks, %d wrong\n", checks, wrong);
   return wrong > 0;
 }

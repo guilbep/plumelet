@@ -55,9 +55,10 @@ static Plan *make_plan(Program *program, int l) {
     if (ops[i].type == O_UNLESS || ops[i].type == O_JUMP) marked[ops[i].to] = 1;
   }
   Buf whole = {0};
+  size_t known = 0;
   int bodies = 0;
   for (size_t i = 0; i <= count; i++) {
-    place[i] = place_at_end(as_str(whole));
+    place[i] = place_after(as_str(whole), &known);
     if (marked[i]) {
       if (place[i] == UNKNOWN) return NULL;
       add_mark(&whole, i);

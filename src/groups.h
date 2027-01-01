@@ -312,10 +312,42 @@ static int make_rules(Diagram *d, Rows *r, Rules *rules) {
   return done == places;
 }
 
+typedef struct { int from, to, place; } Extent;
+static int by_start(const void *a, const void *b) {
+  const Extent *x = a, *y = b;
+  return x->from != y->from ? (x->from > y->from) - (x->from < y->from) : x->place - y->place;
+}
+// Two groups may push each other for ever, and walk away from all others. What is
+// empty from the first layer to the last gets no wider than some rule needs.
+static void close_gaps(Diagram *d, Rules *rules, int *at, Extent *extents) {
+  int n = d->node_count, widest = 40 * PX;
+#define HALF(i) ((i) < n ? d->nodes[i].across / 2 : 0)
+  for (int i = 0; i < rules->count; i++) {
+    Rule *rule = &rules->list[i];
+    int gap = rule->least - HALF(rule->from) - HALF(rule->to);
+    if (rule->from >= n && rule->to == rule->from + 1) { if (!((rule->from - n) & 1)) continue; } // for a title
+    if (gap > widest) widest = gap;
+  }
+  for (int i = 0; i < rules->places; i++) extents[i] = (Extent){at[i] - HALF(i), at[i] + HALF(i), i};
+#undef HALF
+  for (int g = 0; g < d->group_count; g++) { // as wide as its title
+    Group *group = &d->groups[g];
+    extents[LEFT(g)].to += is_upright(d) ? title_width(group) : title_height(group) + 2 * PAD;
+  }
+  qsort(extents, rules->places, sizeof(*extents), by_start);
+  int end = extents[0].to, less = 0;
+  for (int i = 0; i < rules->places; i++) {
+    if (extents[i].from - end > widest) less += extents[i].from - end - widest;
+    if (extents[i].to > end) end = extents[i].to;
+    at[extents[i].place] -= less;
+  }
+}
+
 // Each where it wants to be, or after what comes before it; and the same from the other
 // end. In the middle of both, the rules hold as well.
 static void find_group_places(Diagram *d, Rows *r, Rules *rules) {
   int n = d->node_count, *at = scrap(d, rules->places * sizeof(int)), *low = scrap(d, rules->places * sizeof(int)), *high = scrap(d, rules->places * sizeof(int));
+  Extent *extents = scrap(d, rules->places * sizeof(Extent));
   for (int round = 0; round < 240; round++) {
     for (int i = 0; i < n && round; i++) {
       Box *node = &d->nodes[i];
@@ -361,6 +393,7 @@ static void find_group_places(Diagram *d, Rows *r, Rules *rules) {
       Rule *rule = &rules->list[i];
       if (at[rule->from] + rule->least > at[rule->to]) at[rule->to] = at[rule->from] + rule->least;
     }
+    if (round % 16 == 15) close_gaps(d, rules, at, extents);
   }
   // A link that is almost straight gets straight, where there is room
   for (int l = 1; l < d->layers; l++) {

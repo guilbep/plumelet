@@ -192,6 +192,7 @@ do {
         if (!isInside(b, a) && !isApart(a, b)) stop(`group ${i} cuts ${b}`, code, html);
     });
     if (!nodes) return;
+    if (width > 400 * (nodes.length + 8)) stop("far too wide", code, html);
     if (sides.length !== groups.length) stop("a group is missing", code, html);
     groups.forEach((group, i) => {
       const has = ({ from, to }) => from >= group.from && to <= group.to;
