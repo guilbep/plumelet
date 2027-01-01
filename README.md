@@ -2,14 +2,31 @@
 
 Makes a website from Markdown and templates, in several languages. It is one program of 2.5 MB, in C with some assembly: no Node, no packages. It makes the same site as [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic), 14 to 26 times faster.
 
-On Linux (`linux-x64`, `linux-arm64`) or a Mac with an Apple chip (`macos-arm64`), download the program. It needs nothing else:
+## Install
+
+On Linux, or a Mac with an Apple chip:
 
 ```sh
-curl -L https://github.com/guilbep/plumelet/releases/latest/download/plumelet-linux-x64.tar.gz | tar xz plumelet
-sudo mv plumelet /usr/local/bin/
+curl -fsSL https://raw.githubusercontent.com/guilbep/plumelet/main/install.sh | sh
 ```
 
-Or make it from here, with a C compiler: `./build.sh` makes `build/plumelet`.
+[That script](install.sh) downloads the latest release, compares its checksum, and puts one file in `~/.local/bin`, without sudo. Run it again to update. To remove Plumelet, delete that file.
+
+Or with Homebrew, which then also updates it:
+
+```sh
+brew tap guilbep/plumelet https://github.com/guilbep/plumelet
+brew install guilbep/plumelet/plumelet
+```
+
+| Other ways | |
+| - | - |
+| By hand | the [releases](https://github.com/guilbep/plumelet/releases/latest) have `linux-x64`, `linux-arm64` and `macos-arm64`, and `SHA256SUMS` |
+| On CI | a version that stays the same: `curl -fsSL https://raw.githubusercontent.com/guilbep/plumelet/main/install.sh \| PLUMELET_VERSION=0.1.3 PLUMELET_DIR=/usr/local/bin sh` |
+| From here | `./build.sh` makes `build/plumelet`, with a C compiler |
+| Windows | in [WSL](https://learn.microsoft.com/windows/wsl/install), as on Linux |
+
+Then:
 
 ```sh
 plumelet new my-site                # a small site to start from

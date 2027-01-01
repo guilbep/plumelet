@@ -6,7 +6,7 @@ name: Release
 on:
   workflow_dispatch:
   pull_request:
-    paths: [.github/workflows/release.yml, build.sh]
+    paths: [.github/workflows/release.yml, build.sh, install.sh, Formula/**]
 concurrency: release-${{ github.ref }}
 permissions:
   contents: read
@@ -67,3 +67,41 @@ jobs:
           sha256sum *.tar.gz > SHA256SUMS
           cat SHA256SUMS
           gh release create "v$version" --title "v$version" --target "$GITHUB_SHA" --generate-notes *.tar.gz SHA256SUMS
+          # For Homebrew: the formula on main is the one of this release
+          cd ..
+          sh Formula/formula.sh "$version" packages/SHA256SUMS > "$RUNNER_TEMP/plumelet.rb"
+          file="repos/$GITHUB_REPOSITORY/contents/Formula/plumelet.rb"
+          gh api -X PUT "$file" -f branch=main -f message="Homebrew has $version" \
+            -f sha="$(gh api "$file?ref=main" --jq .sha)" -f content="$(base64 -w0 "$RUNNER_TEMP/plumelet.rb")" --jq .commit.html_url
+
+  # As the README says: what is released now, or was last
+  install:
+    needs: [build, release]
+    if: ${{ !failure() && !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || '' }}
+      - name: With install.sh
+        run: |
+          sh install.sh
+          export PATH="$HOME/.local/bin:$PATH"
+          plumelet new "$RUNNER_TEMP/a" && plumelet "$RUNNER_TEMP/a"
+          version=$(sed -n 's#.*/download/v\(.*\)/plumelet-linux-x64.*#\1#p' Formula/plumelet.rb)
+          [ "$(plumelet --version)" = "$version" ]
+      - name: With Homebrew
+        if: matrix.os == 'macos-latest'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          git checkout -q -B main
+          brew tap guilbep/plumelet "$PWD"
+          brew install guilbep/plumelet/plumelet
+          brew test guilbep/plumelet/plumelet
+          brew audit --formula guilbep/plumelet/plumelet

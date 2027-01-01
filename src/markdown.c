@@ -868,13 +868,11 @@ static const char *past_fence(const char *p, const char *end) {
 static const char *past_html(const char *p, const char *end) {
   static const char *const NAMES[] = {"script", "pre", "style", "textarea"};
   const char *close = NULL, *line = line_end(p, end), *found = NULL;
-  size_t from = 0;
-  if (!memcmp(p, "<!--", 4)) close = "-->", from = 4;
-  else if (!memcmp(p, "<?", 2)) close = "?>", from = 2;
-  else if (!memcmp(p, "<![CDATA[", 9)) close = "]]>", from = 9;
-  else if (!memcmp(p, "<!", 2)) close = ">", from = 2;
+  if (!memcmp(p, "<!--", 4)) close = "-->"; // in `<!-->` too
+  else if (!memcmp(p, "<?", 2)) close = "?>";
+  else if (!memcmp(p, "<!", 2) && !(p[2] & 0x80)) close = ">"; // also <![CDATA[
   if (close) {
-    found = memmem(p + from, end - p - from, close, strlen(close));
+    found = memmem(p, end - p, close, strlen(close));
   } else {
     int is_one = 0;
     for (int i = 0; i < 4; i++) is_one |= !strncasecmp(p + 1, NAMES[i], strlen(NAMES[i]));
@@ -932,9 +930,13 @@ static const char *part_end(const char *p, const char *end) { // NULL: not sure
     }
     if ((is_marker || *text == '>') && has_fence(text, line)) return NULL;
     if (n >= (item ? item : 4)) { // in the item, or code
-      if (item && *text == '<' && past_html(text, end)) return NULL;
+      // In a text, md4c takes it as HTML however far in it is
+      if ((item || !after_empty) && *text == '<') {
+        if (past_html(text, end)) return NULL;
+        in_html = 1;
+      }
       if (item && (!memcmp(text, "```", 3) || !memcmp(text, "~~~", 3))) {
-        if (!(p = past_inner_fence(text, end, n, item))) return NULL;
+        if (in_html || !(p = past_inner_fence(text, end, n, item))) return NULL;
       } else {
         p = line + 1;
       }
