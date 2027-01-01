@@ -8,6 +8,7 @@
 #include "../vendor/libdeflate/libdeflate.h"
 #include "../vendor/libwebp/src/webp/encode.h"
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -946,7 +947,26 @@ static Bytes with_profile(Bytes webp, const Out *profile, int width, int height)
 
 // ---- All of it
 
-int image_shrink(const uint8_t *data, size_t size, Bytes *same_kind, Bytes *webp) {
+typedef struct { const uint8_t *pixels; int width, height, channels, apart; pthread_t id; Bytes made; } Webp;
+static void *make_webp(void *arg) {
+  Webp *w = arg;
+  w->made = write_webp(w->pixels, w->width, w->height, w->channels, 0);
+  return NULL;
+}
+static void start_webp(Webp *w, int apart) { // libwebp takes little of the stack, but macOS gives 512 KB
+  pthread_attr_t attributes;
+  pthread_attr_init(&attributes);
+  pthread_attr_setstacksize(&attributes, 8 << 20);
+  w->apart = apart && !pthread_create(&w->id, &attributes, make_webp, w);
+  pthread_attr_destroy(&attributes);
+}
+static Bytes finish_webp(Webp *w) {
+  if (w->apart) pthread_join(w->id, NULL);
+  else make_webp(w);
+  return w->made;
+}
+
+int image_shrink(const uint8_t *data, size_t size, int two, Bytes *same_kind, Bytes *webp) {
   *same_kind = *webp = (Bytes){0};
   Extra extra = {.orientation = 1};
   Out bare = {0};
@@ -968,6 +988,8 @@ int image_shrink(const uint8_t *data, size_t size, Bytes *same_kind, Bytes *webp
   size_t count = pixels ? (size_t)width * height : 0;
 
   if (pixels && is_jpeg) {
+    Webp lossy = {.pixels = pixels, .width = width, .height = height, .channels = 3};
+    start_webp(&lossy, two && channels == 3);
     *same_kind = write_jpeg(pixels, width, height, channels, 85, &extra.profile);
     // Encoding once more loses a little: not for next to nothing
     if (extra.orientation == 1 && same_kind->n > bare.n * 0.9) {
@@ -980,7 +1002,8 @@ int image_shrink(const uint8_t *data, size_t size, Bytes *same_kind, Bytes *webp
       if ((pixels = malloc(count * 3))) for (size_t i = 0; i < count; i++) pixels[3 * i] = pixels[3 * i + 1] = pixels[3 * i + 2] = grey[i];
       free(grey);
     }
-    if (pixels) *webp = with_profile(write_webp(pixels, width, height, 3, 0), &extra.profile, width, height);
+    lossy.pixels = pixels;
+    if (pixels) *webp = with_profile(finish_webp(&lossy), &extra.profile, width, height);
   } else if (pixels) {
     int opaque = 1, grey = 1;
     for (size_t i = 0; i < count; i++) {
@@ -989,6 +1012,8 @@ int image_shrink(const uint8_t *data, size_t size, Bytes *same_kind, Bytes *webp
       opaque &= p[3] == 255;
       grey &= p[0] == p[1] && p[1] == p[2];
     }
+    Webp lossy = {.pixels = pixels, .width = width, .height = height, .channels = 4};
+    start_webp(&lossy, two);
     Colours colours = {0};
     int counted = count_colours(&colours, (const Colour *)pixels, count, 32768);
     int few = counted && colours.exact && colours.count <= 256;
@@ -1011,7 +1036,7 @@ int image_shrink(const uint8_t *data, size_t size, Bytes *same_kind, Bytes *webp
     }
     if (best.n >= size) free(best.p), best = (Bytes){0};
     *same_kind = best;
-    *webp = write_webp(pixels, width, height, 4, 0);
+    *webp = finish_webp(&lossy);
     if (counted && colours.exact && colours.count <= 4096) *webp = smaller(*webp, write_webp(pixels, width, height, 4, 1));
     *webp = with_profile(*webp, &extra.profile, width, height);
     free(colours.list), free(colours.heads);

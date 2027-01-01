@@ -16,10 +16,15 @@ same="-ffp-contract=off"
 # Starts 0.5 ms sooner (macOS has no static programs)
 static=$([ "$(uname)" = Linux ] && echo -static || true)
 
+all() { for job; do wait "$job"; done; } # stops when one of these failed
+
 # libwebp and libdeflate, compiled once for each kind of build: build/<name>.a
+# again when the flags, the compiler or a file is another
 libraries() { # name, flags…
-  [ "build/$1.a" -nt build.sh ] && return
   name=$1; shift
+  key="$* $(${CC:-cc} --version | head -1) $(cat build.sh $(find vendor/libwebp vendor/libdeflate -type f | LC_ALL=C sort) | cksum)"
+  [ "$(cat "build/$name.key" 2>/dev/null)" = "$key" ] && [ -f "build/$name.a" ] && return
+  rm -f "build/$name.key"
   rm -rf "build/$name" && mkdir -p "build/$name"
   x86=
   case "$(${CC:-cc} -dumpmachine)" in
@@ -35,6 +40,7 @@ libraries() { # name, flags…
   done | xargs -P 8 -L 1 ${CC:-cc}
   rm -f "build/$name.a"
   ar rcs "build/$name.a" "build/$name"/*.o
+  echo "$key" > "build/$name.key"
 }
 
 # The files of `plumelet new`, in the program: build/starter.h
@@ -50,10 +56,11 @@ libraries() { # name, flags…
 
 case "${1:-release}" in
   release)
-    libraries libraries -O2
-    ${CC:-cc} -O3 $same $static $CFLAGS src/plumelet.c src/images.c $markdown src/*.S build/libraries.a -lpthread -lm -o build/plumelet
-    ${CC:-cc} -O3 $CFLAGS -Isrc test/bench.c $markdown src/*.S -o build/bench
-    ${CC:-cc} -O3 $same $CFLAGS -Isrc src/images.c test/nearest.c src/nearest-*.S build/libraries.a -lpthread -lm -o build/nearest
+    libraries libraries -O3
+    ${CC:-cc} -O3 $same $static $CFLAGS src/plumelet.c src/images.c $markdown src/*.S build/libraries.a -lpthread -lm -o build/plumelet & a=$!
+    ${CC:-cc} -O3 $CFLAGS -Isrc test/bench.c $markdown src/*.S -o build/bench & b=$!
+    ${CC:-cc} -O3 $same $CFLAGS -Isrc src/images.c test/nearest.c src/nearest-*.S build/libraries.a -lpthread -lm -o build/nearest & c=$!
+    all $a $b $c
     ;;
   dev) ${TCC:-tcc} -DNO_ASSEMBLY -DNO_IMAGES src/plumelet.c $markdown -lpthread -o build/plumelet-dev ;;
   check)
@@ -65,10 +72,11 @@ case "${1:-release}" in
     esac
     libraries libraries-check $flags $stack
     flags="$flags $same -Isrc"
-    ${CC:-cc} $flags -DCHECK_PLANS src/plumelet.c src/images.c $markdown src/*.S build/libraries-check.a -lpthread -lm -o build/plumelet-check
-    ${CC:-cc} $flags test/fuzz.c $markdown src/*.S -o build/fuzz
-    ${CC:-cc} $flags test/minify-check.c -o build/minify-check
-    ${CC:-cc} $flags src/images.c test/shrink.c src/nearest-*.S build/libraries-check.a -lpthread -lm -o build/shrink
+    ${CC:-cc} $flags -DCHECK_PLANS src/plumelet.c src/images.c $markdown src/*.S build/libraries-check.a -lpthread -lm -o build/plumelet-check & a=$!
+    ${CC:-cc} $flags test/fuzz.c $markdown src/*.S -o build/fuzz & b=$!
+    ${CC:-cc} $flags test/minify-check.c -o build/minify-check & c=$!
+    ${CC:-cc} $flags src/images.c test/shrink.c src/nearest-*.S build/libraries-check.a -lpthread -lm -o build/shrink & d=$!
+    all $a $b $c $d
     ;;
   *) echo "usage: build.sh [release|dev|check]" >&2; exit 2 ;;
 esac

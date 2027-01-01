@@ -18,7 +18,7 @@ typedef struct {
 
 static Picture *pictures;
 static size_t picture_count, next_picture;
-static int many;
+static int many, spare; // spare: more processors than images to make
 static pthread_mutex_t picture_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static Str extension_of(Str file) {
@@ -55,7 +55,7 @@ static void make_picture(Picture *p) {
       static int told;
       if (many && !SET_ONCE(told)) puts("making images smaller: this is only slow the first time"), fflush(stdout);
       Bytes made[2];
-      p->made = image_shrink((const uint8_t *)original.p, original.n, &made[0], &made[1]) ? 1 : 2;
+      p->made = image_shrink((const uint8_t *)original.p, original.n, spare, &made[0], &made[1]) ? 1 : 2;
       small = (Buf){(char *)made[0].p, made[0].n, 0}, webp = (Buf){(char *)made[1].p, made[1].n, 0};
       if (p->made == 1) keep(cached, as_str(small)), keep(cached_webp, as_str(webp));
     }
@@ -184,7 +184,7 @@ static void make_images(int threads) {
     }
     if (!p->path.n) to_make++, slow += p->shrinks;
   }
-  many = slow > 20;
+  many = slow > 20, spare = (size_t)threads > slow;
 
   pthread_t ids[THREADS];
   pthread_attr_t attributes;
