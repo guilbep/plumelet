@@ -356,6 +356,7 @@ static const char *address_end(const char *p) {
     {0, '.', 0, ".-_", "", 2}, {'/', '/', '/', "/._", "+-", 0}, {'?', '&', 0, "&.-+_=", "", 1}, {'#', 0, 0, ".-+_", "", 1},
   };
 #define ANY(c, set) ((c) && strchr(set, c))
+  const char *start = p;
   p += 3;
   for (int i = 0; i < 4; i++) {
     int parts = 0, size = 0;
@@ -379,6 +380,8 @@ static const char *address_end(const char *p) {
     if (PARTS[i].last && *p == PARTS[i].last) p++;
     if (parts < PARTS[i].least) return NULL;
   }
+  if (p[1] == '(' && ANY(*p, ".-_/&=+")) return NULL; // it goes on
+  if (*p == ';' && memchr(start, '&', p - start)) return NULL; // `&amp;`
   return *p == ' ' || *p == '\n' || ANY(*p, ")}].!?,;") ? p : NULL;
 #undef ANY
 }
