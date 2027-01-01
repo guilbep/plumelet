@@ -823,6 +823,16 @@ static Str decoded(Str path) {
   return as_str(b);
 }
 
+// A page's path, where HTML or XML has an address: pages may be named as people do
+static void add_path(Buf *out, Str path) {
+  for (size_t i = 0; i < path.n; i++) {
+    char c = path.p[i];
+    if (c == '&') add(out, S("&amp;"));
+    else if (strchr(" \"<>%?#", c)) add(out, text("%%%02X", c));
+    else add_char(out, c);
+  }
+}
+
 // A link as rewriteLinksWithRoutes() in locale-utils.js makes it
 static void put_link(Buf *out, Str link, Page *page, int l, int is_href) {
   Str base = bases[l];
@@ -842,6 +852,12 @@ static void put_link(Buf *out, Str link, Page *page, int l, int is_href) {
     Str file = from(decoded((Str){link.p, end}), 1);
     final = public_files.count && bsearch(&file, public_files.items, public_files.count, sizeof(Str), by_text) != NULL;
   }
+  if (starts(link, S("/assets/"))) { // in Markdown, which has no {{ asset }}
+    size_t end = 0;
+    while (end < link.n && !strchr("?#", link.p[end])) end++;
+    int at = found_in(&asset_names, decoded((Str){link.p, end}));
+    if (at >= 0) { add_path(out, asset_paths.items[at]), add(out, from(link, end)); return; }
+  }
   if (final) { add(out, link); return; }
   size_t end = 0;
   while (end < link.n && !strchr("?#", link.p[end])) end++;
@@ -854,6 +870,13 @@ static void put_link(Buf *out, Str link, Page *page, int l, int is_href) {
     if (!to || !to->path[l].n) to = find_page(key);
     if (to && to->path[l].n) {
       add(out, to->path[l]);
+      add(out, from(link, end));
+      return;
+    }
+    Str name = decoded(key); // "my%20page" is "my page.md"
+    to = same(name, key) ? NULL : find_page(joined(*link.p == '/' ? S("") : folder, name));
+    if (to && to->path[l].n) {
+      add_path(out, to->path[l]);
       add(out, from(link, end));
       return;
     }
@@ -898,7 +921,7 @@ static void check_link(Worker *w, Str url, Str link, Page *page, int l) {
   size_t n = 0;
   while (n < url.n && url.p[n] != '?' && url.p[n] != '#') n++;
   url.n = n;
-  if (path_index[place_of_path(url)]) return;
+  if (path_index[place_of_path(memchr(url.p, '%', n) || memchr(url.p, '&', n) ? decoded(url) : url)]) return;
   // Not a page: looked at once all is made
   for (size_t i = w->links.count; i >= 4 && i + 128 > w->links.count && w->links.items[i - 1].n == making; i -= 4) if (same(w->links.items[i - 4], url)) return;
   push(&w->links, (Str){zero_ended(url), url.n});
@@ -1277,11 +1300,13 @@ static void make_assets(void) {
   else copy_assets("markdown", "markdown"), keep_assets(images, after);
 }
 
-static void write_manifest(void) {
+static void write_manifest(void) { // as the plugin's: images without their folders
   Buf b = {0};
   add(&b, S("{"));
   for (size_t i = 0; i < asset_names.list.count; i++) {
-    add(&b, i ? S(",\n  ") : S("\n  "));
+    Str name = asset_names.list.items[i], images = S("/assets/images/");
+    if (starts(name, images) && memchr(name.p + images.n, '/', name.n - images.n)) continue;
+    add(&b, b.n > 1 ? S(",\n  ") : S("\n  "));
     add_json_text(&b, asset_names.list.items[i]), add(&b, S(": ")), add_json_text(&b, asset_paths.items[i]);
   }
   add(&b, asset_names.list.count ? S("\n}") : S("}"));

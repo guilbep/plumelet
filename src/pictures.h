@@ -192,6 +192,11 @@ static void make_images(int threads) {
     Str base = {p->file.p, p->file.n - extension_of(p->file).n};
     add_asset(GLUE(S("/assets/images/"), p->file), (Str){NULL, 0}, p->path);
     if (p->webp.n) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, p->webp);
+    if (p->name.n > p->file.n) { // with its folder as well: two of them can have an `image.png`
+      add_asset(GLUE(S("/assets/images/"), p->name), (Str){NULL, 0}, p->path);
+      base = (Str){p->name.p, p->name.n - extension_of(p->name).n};
+      if (p->webp.n) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, p->webp);
+    }
     if (p->made == 2) printf("src/assets/images/%.*s: is no good image, and is copied as it is\n", ARG(p->name));
     if (p->made == 1) made++, before += p->before, after += p->after;
     add(&now, text("%.*s\t%lld %lld%s\t%.*s\t%.*s\n", ARG(p->name), p->size, p->time, p->has_webp ? "" : " one", ARG(p->path), ARG(p->webp)));

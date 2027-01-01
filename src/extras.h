@@ -64,7 +64,7 @@ static void make_sitemaps(Str today) {
     for (size_t i = 0; i < page_count; i++) {
       Page *page = &pages[i];
       if (!page->path[l].n) continue;
-      add(&b, S("    <url>\n    <loc>")), add(&b, site_url), add(&b, page->path[l]);
+      add(&b, S("    <url>\n    <loc>")), add(&b, site_url), add_path(&b, page->path[l]);
       add(&b, S("</loc>\n    <lastmod>")), add(&b, today);
       add(&b, S("</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>"));
       add(&b, page->priority.n ? page->priority : S("0.8"));
@@ -72,7 +72,7 @@ static void make_sitemaps(Str today) {
       for (int a = 0; a < locale_count; a++) {
         if (!page->path[a].n) continue;
         add(&b, S("                    <xhtml:link rel=\"alternate\" hreflang=\"")), add(&b, locales[a]);
-        add(&b, S("\" href=\"")), add(&b, site_url), add(&b, page->path[a]), add(&b, S("\" />\n"));
+        add(&b, S("\" href=\"")), add(&b, site_url), add_path(&b, page->path[a]), add(&b, S("\" />\n"));
       }
       add(&b, S("                </url>\n"));
     }
