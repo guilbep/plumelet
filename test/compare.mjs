@@ -1,21 +1,15 @@
 // compare.mjs: the C converters give what the plugin does, byte for byte.
 //   node test/compare.mjs <fuzz program> [random pages] [files…]
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { minifyHtml } from "../node_modules/vite-ssr-i18n-basic/plugins/utils/minify-html.js";
 import {
   MarkdownRenderer,
   parseFrontmatter,
 } from "../node_modules/vite-ssr-i18n-basic/plugins/utils/markdown.js";
+import { run } from "./run.mjs";
 
 const [program, count = "20000", ...files] = process.argv.slice(2);
-const run = (command, input) => {
-  const options = { input, maxBuffer: 1 << 30, timeout: 60000 };
-  const { status, signal, stdout, stderr } = spawnSync(program, [command], options);
-  if (status !== 0) throw new Error(`${program} ${command}: ${signal ?? status} ${stderr}`);
-  return stdout.toString().split("\0").slice(0, -1);
-};
-const parts = run("parts");
+const parts = run(program, "parts");
 // The plugin's md4c is older, and disagrees with the C one on control characters alone
 const some = parts.filter((part) => !/[\r\t]/.test(part));
 const random = (n) => Math.floor(Math.random() * n);
@@ -27,7 +21,7 @@ for (let i = 0; i < Number(count); i++) {
   );
 }
 const renderer = new MarkdownRenderer();
-const ours = run("render", pages.map((page) => `${page}\0`).join(""));
+const ours = run(program, "render", pages);
 // The plugin's md4c also breaks that attribute when it has quotes and the like
 const plain = (html) =>
   html.replace(/<code class="language-.*?">/g, (tag) => (/[&\\]/.test(tag) ? "<code>" : tag));

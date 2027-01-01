@@ -12,13 +12,13 @@ look() { # name, tries, command…
     n=$((n+1)); "$@" > out.txt 2>&1 & job=$!
     for i in $(seq 100); do kill -0 $job 2>/dev/null || break; sleep 0.1; done
     if kill -0 $job 2>/dev/null; then
-      hung=$((hung+1)); pid=$(pgrep -x minify-check | head -1); echo "== $name hung at $n; child $pid, parent $job"; ps -o pid,stat,time,wchan,command -p $pid,$job | cut -c1-150
+      hung=$((hung+1)); pid=$(pgrep -x "minify-check|fuzz" | head -1); echo "== $name hung at $n; child $pid, parent $job"; ps -o pid,stat,time,wchan,command -p $pid,$job | cut -c1-150
       if [ $hung -le 2 ]; then sudo sample $pid 1 2>/dev/null | sed -n '/Call graph/,/Binary Images/p' | head -60; lsof -p $pid | tail -8; echo "-- parent"; sudo sample $job 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -40; lsof -p $job | grep -i "unix\|pipe" | head; fi
-      pkill -x minify-check; wait $job
+      pkill -x "minify-check|fuzz"; wait $job
     fi
   done
   echo "$name: $hung of $n hung"
 }
-look "straight from a file" 150 sh -c 'build/minify-check js < in.bin > /dev/null'
-look "node, without vite" 150 node plain.mjs
-look "node, with vite" 100 node test/minify-js-check.mjs build/minify-check $FILES
+look "js by file" 200 node test/minify-js-check.mjs build/minify-check $FILES
+look "html and css by file" 100 node test/minify-check.mjs build/minify-check 20000
+look "markdown by file" 100 node test/compare.mjs build/fuzz 2000
