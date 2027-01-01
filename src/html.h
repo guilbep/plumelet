@@ -31,7 +31,7 @@ static size_t minify_html(Str html, char *out) {
   const char *p = html.p, *end = p + html.n, *kept = p;
   char *o = out;
   int ends_with_space = 0;
-#define SKIP(start, to) (memmove(o, kept, (start) - kept), o += (start) - kept, kept = (to))
+#define SKIP(start, to) ((start) > kept ? memmove(o, kept, (start) - kept) : 0, o += (start) - kept, kept = (to))
   while (p < end) {
     const char *start = p++;
     char c = *start;
@@ -167,7 +167,7 @@ static Str short_hash(Str data) {
   uint32_t h[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
   size_t size = (data.n + 8) / 64 * 64 + 64;
   unsigned char *m = alloc(size);
-  memcpy(m, data.p, data.n);
+  if (data.n) memcpy(m, data.p, data.n);
   m[data.n] = 0x80;
   for (int i = 0; i < 8; i++) m[size - 8 + i] = (uint64_t)data.n * 8 >> 8 * i;
   for (size_t at = 0; at < size; at += 64) {

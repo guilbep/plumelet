@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import sharp from "sharp";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const plugin = join(root, "node_modules/vite-ssr-i18n-basic");
@@ -231,6 +232,105 @@ test("scripts lose comments and spare spaces, or stay as they are", () => {
   assert.equal(page(b), "// one\nif (a) /b/.test(c)\n");
 });
 
+test("a link with a quote too many is read once", { skip: !program.endsWith("-check") }, () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": '<a href="/fsrc="age/x">{{ raw body }}</a>',
+  });
+  assert.equal(build(dir).status, 0);
+  assert.match(page("en/about.html"), /href="\/en\/fsrc="age\/x"/);
+});
+
+test("new makes a site, build fills it and preview serves that", async (t) => {
+  const dir = join(work, "new");
+  const run = (...args) => spawnSync(program, args, { encoding: "utf8" });
+  assert.equal(run("new", dir).status, 0);
+  for (const name of files(join(root, "starter")))
+    assert.deepEqual(
+      readFileSync(join(dir, name)),
+      readFileSync(join(root, "starter", name)),
+      name,
+    );
+  assert.match(run("new", dir).stderr, /has files already/);
+  assert.match(run("preview", dir).stderr, /there is no dist/);
+  assert.equal(build(dir).status, 0);
+  const server = spawn(program, ["preview", dir, "--port", "0"]);
+  t.after(() => server.kill());
+  const url = /http:\S+/.exec(await new Promise((done) => server.stdout.once("data", done)))[0];
+  const page = await fetch(`${url}/en/`);
+  assert.equal(await page.text(), readFileSync(join(dir, "dist/en/index.html"), "utf8"));
+  assert.equal((await fetch(`${url}/.plumelet/events`)).status, 404);
+  for (const args of [["--what"], ["new"], ["a", "b"]]) assert.equal(run(...args).status, 2);
+  assert.match(run("--help").stdout, /plumelet new <folder>/);
+});
+
+const picture = (width, format) =>
+  sharp({ create: { width, height: 90, channels: 3, background: "#c42" } })
+    [format]()
+    .toBuffer();
+
+test(
+  "images get smaller once, and are forgotten with their file",
+  { skip: program.endsWith("-dev") },
+  async () => {
+    const { dir, page, edit } = site({
+      "src/assets/images/trip/sea.jpg": await picture(400, "jpeg"),
+      "src/assets/images/logo.png": await picture(300, "png"),
+      "src/assets/images/logo.webp": await picture(10, "webp"),
+      "src/assets/images/mark.svg": "<svg></svg>",
+      "src/layouts/main.html":
+        "{{ asset /assets/images/sea.webp }} {{ asset /assets/images/logo.webp }} {{ raw inline /assets/images/mark.svg }}",
+    });
+    const images = () =>
+      files(join(dir, "dist/assets/images"))
+        .map((name) => name.replace(/\w{8}/, "#"))
+        .sort();
+    assert.match(build(dir).out, /^2 images made smaller/m);
+    assert.deepEqual(images(), [
+      "logo.#.png",
+      "logo.#.webp",
+      "mark.#.svg",
+      "sea.#.jpg",
+      "sea.#.webp",
+    ]);
+    const [sea, logo, mark] = page("en/about.html").split(" ");
+    assert.equal(mark, "<svg></svg>");
+    assert.equal((await sharp(join(dir, "dist", sea)).metadata()).width, 400);
+    assert.equal(
+      (await sharp(join(dir, "dist", logo)).metadata()).width,
+      10,
+      "the one made by hand",
+    );
+
+    assert.doesNotMatch(build(dir).out, /smaller/);
+    rmSync(join(dir, "dist"), { recursive: true });
+    assert.doesNotMatch(build(dir).out, /smaller/, "from the cache");
+    assert.equal(images().length, 5);
+    edit({
+      "src/assets/images/trip/sea.jpg": await picture(200, "jpeg"),
+      "src/assets/images/bad.jpg": "no",
+    });
+    assert.match(build(dir).out, /bad.jpg: is no good image[^]*^1 image made smaller/m);
+    assert.notEqual(page("en/about.html").split(" ")[0], sea);
+    assert.deepEqual(images(), [
+      "bad.#.jpg",
+      "logo.#.png",
+      "logo.#.webp",
+      "mark.#.svg",
+      "sea.#.jpg",
+      "sea.#.webp",
+    ]);
+    edit({ "site.json": '{ "images": false }', "src/layouts/main.html": "" });
+    assert.equal(build(dir).status, 0);
+    assert.deepEqual(images(), [
+      "bad.#.jpg",
+      "logo.#.png",
+      "logo.#.webp",
+      "mark.#.svg",
+      "sea.#.jpg",
+    ]);
+  },
+);
+
 test("dev serves the site, and pages reload after a change", async () => {
   const { dir, edit } = site({ "public/a b.txt": "hello", "src/pages/index.md": "# Home\n" });
   const server = spawn(program, ["dev", dir, "--port", "0"]);
@@ -267,7 +367,7 @@ test("dev serves the site, and pages reload after a change", async () => {
     .pipeThrough(new TextDecoderStream())
     .getReader();
   edit({ "src/pages/about.md": "# Changed\n" });
-  assert.equal((await events.read()).value, "data: reload\n\n");
+  assert.equal((await events.read()).value, "data: changed\n\n");
   assert.match(await (await get("/en/about")).text(), /Changed/);
   edit({ "src/layouts/main.html": "{{ nothing }}" });
   assert.match(
@@ -275,8 +375,10 @@ test("dev serves the site, and pages reload after a change", async () => {
     /^data: error: src\/layouts\/main.html: there is no "nothing"\n\n$/,
   );
   edit({ "src/layouts/main.html": "fixed {{ raw body }}", "src/pages/new/page.md": "# New\n" });
+  assert.match((await events.read()).value, /^data: changed/);
+  edit({ "public/a b.txt": "hello again" });
   assert.match((await events.read()).value, /^data: reload/);
   edit({ "src/pages/new/page.md": "# In a new folder\n" });
-  assert.match((await events.read()).value, /^data: reload/);
+  assert.match((await events.read()).value, /^data: changed/);
   assert.match(await (await get("/en/new/page")).text(), /fixed.*In a new folder/);
 });

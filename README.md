@@ -1,12 +1,16 @@
 # Plumelet
 
-Makes a website from Markdown and templates, in several languages. It is one program of 1.4 MB, in C with some assembly: no Node, no packages. It makes the same site as [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic), some 20 times faster.
+Makes a website from Markdown and templates, in several languages. It is one program of 2 MB, in C with some assembly: no Node, no packages. It makes the same site as [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic), some 20 times faster.
 
 ```sh
-./build.sh                      # needs a C compiler
-build/plumelet my-site          # makes my-site/dist
-build/plumelet dev my-site      # serves it, and reloads pages at each change
+./build.sh                          # makes build/plumelet: needs a C compiler
+plumelet new my-site                # a small site to start from
+plumelet dev my-site                # shows it, and each change to it
+plumelet my-site                    # makes the site, in my-site/dist
+plumelet preview my-site            # shows my-site/dist as it will be online
 ```
+
+In `dev`, a change to a stylesheet shows in some 15 ms, without loading the page again: what you typed, opened or scrolled to stays. A page that a change does not touch stays as it is. Mistakes show in the page.
 
 ## Speed
 
@@ -47,6 +51,22 @@ What made the difference, in order:
 
 Other compilers and flags (Clang, `-march=native`, profile-guided) changed 10% at most. One thread per folder when making files, which looked sure to help, did not.
 
+## Images
+
+What is in `src/assets/images` gets its hash in its name. PNG and JPEG also get smaller, and a WebP version: `{{ asset /assets/images/photo.webp }}`. That takes 0.1 to 3 s for each photo, so it is done once: `.plumelet/cache` keeps the results. On CI, keep that folder between builds.
+
+On 29 test photos, next to sharp as the plugin uses it:
+
+| | Plumelet | sharp |
+| - | - | - |
+| JPEG | 397 KB | 404 KB |
+| PNG | 1,816 KB | 1,746 KB |
+| WebP | 655 KB | 657 KB |
+
+Each pixel of a PNG looks for the nearest of up to 256 colours: that search is in assembly (`nearest-*.S`), 5 to 8 times faster than C on Intel, and 1.4 times on ARM. Each machine makes the same files, to the byte.
+
+The quality is the same for JPEG and WebP. PNG keeps a little more of it. Photos are turned upright, and lose their place, camera and preview. Colour profiles other than sRGB stay. An animated PNG, or a JPEG for print, is copied as it is.
+
 ## Templates
 
 Pages are `.md`, or `.html` templates in `src/pages`; layouts are in `src/layouts`, partials in `src/partials`. `routes.config.json` and `src/data` are the plugin's.
@@ -65,7 +85,7 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | - | - |
 | `siteUrl`, `defaultLocale` | as the plugin's |
 | `layout` | of Markdown pages that name none; `"main"` |
-| `rewriteLinks`, `sitemaps`, `notFound`, `redirect`, `webManifest` | `false` turns it off |
+| `images`, `rewriteLinks`, `sitemaps`, `notFound`, `redirect`, `webManifest` | `false` turns it off |
 | `checks` | `"error"`: the program fails when a link or translation is missing |
 
 ## How we know that it makes the same
@@ -74,11 +94,12 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 - `fuzz` makes random pages, and compares the fast converter with md4c, and the assembly with C. `compare.mjs` compares both with the plugin.
 - `fuzz-site.mjs` builds sites with random mistakes in their templates, settings and pages.
 - `minify-check.mjs` does that for HTML and CSS. `minify-js-check.mjs` has Oxc read scripts before and after.
+- `images.mjs` compares images of 28 kinds with what sharp makes, and then tries broken ones.
 - `build.sh check` makes each page both ways, with and without the layout that was worked out before, under AddressSanitizer.
 
 ## What it lacks
 
-- **Images** are copied as they are: no recompressing, no WebP version.
+- **Images** are not made in several sizes. AVIF and GIF are copied as they are.
 - **Scripts** keep their names, so they are some 6% larger than with Oxc; one that the program is not sure about is left alone.
 - **Eta templates.** Existing ones have to be written again, and there is no JavaScript in templates.
 - **Code highlighting**, `marked` and its extensions, `localesMeta`, a 404 page with its own Markdown in all languages.
@@ -93,11 +114,19 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | `plumelet.c` | pages, templates at work, links, files |
 | `plan.h` | layouts worked out before the pages |
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
+| `pictures.h`, `images.c` | images: which to make, and the JPEG and PNG encoders |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |
-| `index-*.S` | the assembly: AVX-512, AVX2, ARM |
+| `index-*.S`, `nearest-*.S` | the assembly: AVX-512, AVX2, ARM |
 | `html.h`, `base.h` | minifying; strings, files, JSON |
 
-`vendor/md4c` is [md4c](https://github.com/mity/md4c) 0.5.3, MIT, with one line changed.
+In `vendor/` is code of others, part of the program:
+
+| | | |
+| - | - | - |
+| [md4c](https://github.com/mity/md4c) 0.5.3 | MIT | Markdown that the fast converter leaves alone. One line changed. |
+| [libwebp](https://chromium.googlesource.com/webm/libwebp) 1.6.0 | BSD | makes WebP: the encoder alone |
+| [libdeflate](https://github.com/ebiggers/libdeflate) 1.27 | MIT | packs PNG |
+| [stb_image](https://github.com/nothings/stb) 2.34 | public domain | reads PNG and JPEG |
 
 ## Working on it
 

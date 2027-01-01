@@ -25,12 +25,13 @@ for (const [kind, js] of [
       () => parts[Math.floor(Math.random() * parts.length)],
     ).join(""),
   );
-  const { stdout, stderr, status } = spawnSync(program, [kind], {
+  const { stdout, stderr, status, signal } = spawnSync(program, [kind], {
     input: texts.map((text) => `${text}\0`).join(""),
     maxBuffer: 1e9,
+    timeout: 60000,
     env: { ...process.env, ASAN_OPTIONS: "detect_leaks=0" },
   });
-  if (status) throw new Error(stderr.toString());
+  if (status !== 0) throw new Error(`${program} ${kind}: ${signal ?? status} ${stderr}`);
   const results = stdout.toString().split("\0");
   const different = texts
     .filter((text, i) => js(text) !== results[i])

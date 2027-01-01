@@ -1,27 +1,74 @@
 #!/bin/sh
 # build.sh: compiles Plumelet to build/.
 #
-#   build.sh         optimized: `plumelet`, and `bench`
-#   build.sh dev     with tcc, in some 30 ms, without the assembly: `plumelet-dev`
+#   build.sh         optimized: `plumelet`, `bench` and `nearest`
+#   build.sh dev     with tcc, in some 30 ms, without the assembly and without
+#                    making images smaller: `plumelet-dev`
 #   build.sh check   with AddressSanitizer and UndefinedBehaviorSanitizer, and
-#                    pages made both ways: `plumelet-check`, `fuzz`, `minify-check`
+#                    pages made both ways: `plumelet-check` and the programs of
+#                    the tests: `fuzz`, `minify-check`, `shrink`
 set -e
 cd "$(dirname "$0")"
 mkdir -p build
 markdown="src/markdown.c vendor/md4c/md4c.c vendor/md4c/md4c-html.c vendor/md4c/entity.c"
+# The same sums on each machine: without this, ARM rounds them otherwise
+same="-ffp-contract=off"
 # Starts 0.5 ms sooner (macOS has no static programs)
 static=$([ "$(uname)" = Linux ] && echo -static || true)
+
+# libwebp and libdeflate, compiled once for each kind of build: build/<name>.a
+libraries() { # name, flags…
+  [ "build/$1.a" -nt build.sh ] && return
+  name=$1; shift
+  rm -rf "build/$name" && mkdir -p "build/$name"
+  x86=
+  case "$(${CC:-cc} -dumpmachine)" in
+    x86_64*) x86=1; set -- "$@" -DWEBP_HAVE_SSE41 -DWEBP_HAVE_AVX2 ;;
+  esac
+  for file in vendor/libwebp/sharpyuv/*.c vendor/libwebp/src/*/*.c vendor/libdeflate/lib/*.c vendor/libdeflate/lib/*/*.c; do
+    own=
+    case "$x86$file" in
+      1*_sse41.c) own=-msse4.1 ;;
+      1*_avx2.c) own=-mavx2 ;;
+    esac
+    echo "-w -DWEBP_USE_THREAD -Ivendor/libwebp $* $own -c $file -o build/$name/$(echo "$file" | tr / _).o"
+  done | xargs -P 8 -L 1 ${CC:-cc}
+  rm -f "build/$name.a"
+  ar rcs "build/$name.a" "build/$name"/*.o
+}
+
+# The files of `plumelet new`, in the program: build/starter.h
+{
+  echo 'static const struct { const char *path; const unsigned char *data; size_t size; } STARTER[] = {'
+  find starter -type f ! -name ".*" ! -path "*/dist/*" ! -path "*/.plumelet/*" | LC_ALL=C sort | while read -r file; do
+    echo "{\"${file#starter/}\", (const unsigned char[]){"
+    od -An -v -tu1 "$file" | sed 's/[0-9][0-9]*/&,/g'
+    echo "}, $(wc -c < "$file")},"
+  done
+  echo '};'
+} > build/starter.h
+
 case "${1:-release}" in
   release)
-    ${CC:-cc} -O3 $static $CFLAGS src/plumelet.c $markdown src/*.S -lpthread -o build/plumelet
+    libraries libraries -O2
+    ${CC:-cc} -O3 $same $static $CFLAGS src/plumelet.c src/images.c $markdown src/*.S build/libraries.a -lpthread -lm -o build/plumelet
     ${CC:-cc} -O3 $CFLAGS -Isrc test/bench.c $markdown src/*.S -o build/bench
+    ${CC:-cc} -O3 $same $CFLAGS -Isrc src/images.c test/nearest.c src/nearest-*.S build/libraries.a -lpthread -lm -o build/nearest
     ;;
-  dev) ${TCC:-tcc} -DNO_ASSEMBLY src/plumelet.c $markdown -lpthread -o build/plumelet-dev ;;
+  dev) ${TCC:-tcc} -DNO_ASSEMBLY -DNO_IMAGES src/plumelet.c $markdown -lpthread -o build/plumelet-dev ;;
   check)
-    flags="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc"
-    ${CC:-cc} $flags -DCHECK_PLANS src/plumelet.c $markdown src/*.S -lpthread -o build/plumelet-check
+    flags="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
+    # gcc for ARM makes libwebp 50 times slower when it checks the stack too
+    stack=
+    case "$(uname) $(${CC:-cc} -dumpmachine)" in
+      Linux\ aarch64*) stack="--param asan-stack=0" ;;
+    esac
+    libraries libraries-check $flags $stack
+    flags="$flags $same -Isrc"
+    ${CC:-cc} $flags -DCHECK_PLANS src/plumelet.c src/images.c $markdown src/*.S build/libraries-check.a -lpthread -lm -o build/plumelet-check
     ${CC:-cc} $flags test/fuzz.c $markdown src/*.S -o build/fuzz
     ${CC:-cc} $flags test/minify-check.c -o build/minify-check
+    ${CC:-cc} $flags src/images.c test/shrink.c src/nearest-*.S build/libraries-check.a -lpthread -lm -o build/shrink
     ;;
   *) echo "usage: build.sh [release|dev|check]" >&2; exit 2 ;;
 esac

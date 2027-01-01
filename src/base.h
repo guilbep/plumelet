@@ -40,9 +40,11 @@ static void fail(const char *format, ...) {
 #define PER_THREAD
 static int set_once(int *flag) { return (*flag)++; }
 #define SET_ONCE(flag) set_once(&(flag))
+#define NEXT(count) (count)++
 #else
 #define PER_THREAD __thread
 #define SET_ONCE(flag) __atomic_exchange_n(&(flag), 1, __ATOMIC_RELAXED) // what it was
+#define NEXT(count) __atomic_fetch_add(&(count), 1, __ATOMIC_RELAXED)
 #endif
 
 // Zeroed memory. Small pieces come from one block: there are many.
@@ -82,7 +84,7 @@ static int compare(Str a, Str b) {
 }
 static char *zero_ended(Str s) {
   char *copy = alloc(s.n + 1);
-  memcpy(copy, s.p, s.n);
+  if (s.n) memcpy(copy, s.p, s.n);
   return copy;
 }
 static Str text(const char *format, ...) {
@@ -170,7 +172,7 @@ static int read_into(Buf *b, const char *path, size_t slack) {
   size_t end = b->n + s.st_size;
   while (b->n < end && (n = read(f, b->p + b->n, end - b->n)) > 0) b->n += n;
   close(f);
-  memset(b->p + b->n, 0, slack);
+  if (slack) memset(b->p + b->n, 0, slack);
   return 1;
 }
 

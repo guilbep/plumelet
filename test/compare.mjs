@@ -10,8 +10,9 @@ import {
 
 const [program, count = "20000", ...files] = process.argv.slice(2);
 const run = (command, input) => {
-  const { status, stdout, stderr } = spawnSync(program, [command], { input, maxBuffer: 1 << 30 });
-  if (status !== 0) throw new Error(`${command}: ${stderr}`);
+  const options = { input, maxBuffer: 1 << 30, timeout: 60000 };
+  const { status, signal, stdout, stderr } = spawnSync(program, [command], options);
+  if (status !== 0) throw new Error(`${program} ${command}: ${signal ?? status} ${stderr}`);
   return stdout.toString().split("\0").slice(0, -1);
 };
 const parts = run("parts");

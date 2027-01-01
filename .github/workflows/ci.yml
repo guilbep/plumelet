@@ -32,5 +32,9 @@ jobs:
           node test/fuzz-site.mjs 20
           node test/minify-js-check.mjs build/minify-check $(find node_modules/vite-ssr-i18n-basic/plugins node_modules/vite/dist -name "*.js" -size -100k)
           node test/minify-check.mjs build/minify-check 50000
+      - name: Images are right, and broken ones do no harm
+        run: |
+          build/nearest 5
+          node test/images.mjs 30
       - name: Speed
         run: node test/bench.mjs

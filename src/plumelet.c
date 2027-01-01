@@ -14,6 +14,7 @@
 
 
 #define LOCALES 16
+#define VERSION "0.1.0"
 #define THREADS 64
 
 typedef struct {
@@ -36,6 +37,15 @@ static int64_t shared_time; // of the newest file that any page may use
 static int64_t newest_page;
 static int make_all;
 static List asset_names, asset_texts, asset_paths;
+
+static Str asset_text(size_t i) { // pictures are only read when a page wants one inside
+  if (!asset_texts.items[i].p) {
+    Buf b = {0};
+    read_into(&b, text("dist%.*s", ARG(asset_paths.items[i])).p, 0);
+    asset_texts.items[i] = b.p ? as_str(b) : S("");
+  }
+  return asset_texts.items[i];
+}
 
 // ---- Pages
 
@@ -353,7 +363,7 @@ static Value evaluate(Build *b, Var *vars, Str source) {
   }
   if (same(verb, S("asset")) || same(verb, S("inline"))) {
     for (size_t i = 0; i < asset_names.count; i++) {
-      if (same(asset_names.items[i], rest)) return constant(same(verb, S("asset")) ? asset_paths.items[i] : asset_texts.items[i]);
+      if (same(asset_names.items[i], rest)) return constant(same(verb, S("asset")) ? asset_paths.items[i] : asset_text(i));
     }
     fail("%s: there is no asset %.*s", b->file, ARG(rest));
   }
@@ -710,16 +720,21 @@ static void put_url(Worker *w, Buf *out, Str link, Page *page, int l, int is_hre
   check_link(w, (Str){out->p + at, out->n - at}, link, page, l);
 }
 
-static void rewrite(Worker *w, Page *page, int l, Str name) {
+// From left to right, as with a plan: a link is not read again as another
+static void rewrite(Worker *w, Page *page, int l) {
   Buf *html = &w->html, *to = &w->small;
-  const char *p = html->p, *end = p + html->n, *at;
+  const char *p = html->p, *end = p + html->n, *href = p, *src = p; // where the next ones start
   to->n = 0;
-  while (p < end && (at = memmem(p, end - p, name.p, name.n))) {
-    at += name.n;
+  for (;;) {
+    if (href && href - 6 < p) href = (href = p < end ? memmem(p, end - p, "href=\"", 6) : NULL) ? href + 6 : NULL;
+    if (src && src - 5 < p) src = (src = p < end ? memmem(p, end - p, "src=\"", 5) : NULL) ? src + 5 : NULL;
+    const char *at = href && (!src || href < src) ? href : src;
+    if (!at) break;
     add(to, (Str){p, at - p});
     const char *close = memchr(at, '"', end - at);
-    if (!close) { p = at; break; }
-    put_url(w, to, (Str){at, close - at}, page, l, *name.p == 'h');
+    p = at;
+    if (!close) break;
+    put_url(w, to, (Str){at, close - at}, page, l, at == href);
     p = close;
   }
   add(to, (Str){p, end - p});
@@ -788,10 +803,7 @@ static void make_page(Worker *w, Page *page) {
       if (page->markdown) now.body = plain_html(w, source);
       w->html.n = 0;
       run(program, &now, &w->html);
-      if (rewrite_links) {
-        rewrite(w, page, l, S("href=\""));
-        rewrite(w, page, l, S("src=\""));
-      }
+      if (rewrite_links) rewrite(w, page, l);
       w->small.n = 0;
       reserve(&w->small, w->html.n + 1);
       w->small.n = minify_html(as_str(w->html), w->small.p);
@@ -833,6 +845,7 @@ static void shared_folder(const char *folder) {
 
 #include "extras.h"
 #include "checks.h"
+#include "pictures.h"
 
 static void drop_state(void) { unlink(STATE); }
 
@@ -848,14 +861,13 @@ static void copy_public(void) {
   }
 }
 
-// Files with their hash in the name: images and the like, copied as they are
+// Files with their hash in the name
 static void copy_assets(const char *folder, const char *to) {
   List list = files_in(text("src/assets/%s", folder).p);
   for (size_t i = 0; i < list.count; i++) {
     Str name = list.items[i], file = name;
     const char *slash = memrchr(name.p, '/', name.n), *dot = memrchr(name.p, '.', name.n);
     if (!dot || (slash && slash > dot)) continue;
-    if (slash && !strcmp(folder, "images")) file = from(name, slash + 1 - name.p);
     Buf b = {0};
     read_into(&b, text("src/assets/%s/%.*s", folder, ARG(name)).p, 0);
     if (same((Str){dot, name.p + name.n - dot}, S(".js"))) {
@@ -943,7 +955,7 @@ static int build(void) { // returns what the program does
   clock_gettime(CLOCK_MONOTONIC, &start);
   md_start();
   Json *config = read_json("routes.config.json"), *site = settings = read_json("site.json");
-  if (!config) fail("there is no routes.config.json here");
+  if (!config) fail("there is no routes.config.json here: `plumelet new my-site` makes a site to start from");
   site_url = text_for(get(site, S("siteUrl")), S(""));
   default_layout = text_for(get(site, S("layout")), S(""));
   if (!default_layout.n) default_layout = S("main");
@@ -972,15 +984,14 @@ static int build(void) { // returns what the program does
   copy_public();
   make_css();
   copy_assets("js", "js");
-  copy_assets("images", "images");
+  long cores = sysconf(_SC_NPROCESSORS_ONLN);
+#ifdef __TINYC__
+  cores = 1;
+#endif
+  make_images(cores < 1 ? 1 : cores > THREADS ? THREADS : (int)cores);
   copy_assets("markdown", "markdown");
   write_manifest();
 
-#ifdef __TINYC__
-  long cores = 1;
-#else
-  long cores = sysconf(_SC_NPROCESSORS_ONLN);
-#endif
   int threads = cores < 1 ? 1 : cores > THREADS ? THREADS : (int)cores;
   if ((size_t)threads > page_count / 16 + 1) threads = page_count / 16 + 1;
   static Worker workers[THREADS];
@@ -1008,16 +1019,54 @@ static int build(void) { // returns what the program does
   return problems && same(text_for(get(settings, S("checks")), S("")), S("error"));
 }
 
-int main(int argc, char **argv) {
-  int is_dev = 0, port = 5173;
-  const char *folder = ".";
-  for (int i = 1; i < argc; i++) {
-    if (!strcmp(argv[i], "--all")) make_all = 1;
-    else if (i == 1 && !strcmp(argv[i], "dev")) is_dev = 1;
-    else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
-    else if (argv[i][0] == '-') fail("usage: plumelet [dev] [folder] [--all] [--port 5173]");
-    else folder = argv[i];
+#include "../build/starter.h"
+
+static int make_new(const char *folder) {
+  DIR *d = opendir(folder);
+  for (struct dirent *e; d && (e = readdir(d));) {
+    if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && strcmp(e->d_name, ".git")) fail("%s has files already", folder);
   }
-  if (chdir(folder)) fail("%s: %s", folder, strerror(errno));
-  return is_dev ? serve(port) : build();
+  if (d) closedir(d);
+  for (size_t i = 0; i < sizeof(STARTER) / sizeof(*STARTER); i++) {
+    write_file(text("%s/%s", folder, STARTER[i].path).p, (Str){(const char *)STARTER[i].data, STARTER[i].size});
+  }
+  write_file(text("%s/.gitignore", folder).p, S("dist\n.plumelet\n"));
+  printf("A site in two languages, in %s. To see it, and what you change in it:\n\n  plumelet dev %s\n", folder, folder);
+  return 0;
+}
+
+static const char USAGE[] =
+  "plumelet " VERSION ": makes a website from Markdown and templates\n\n"
+  "  plumelet new <folder>        a small site to start from\n"
+  "  plumelet dev [folder]        shows the site, and each change to it\n"
+  "  plumelet [folder]            makes the site, in dist/\n"
+  "  plumelet preview [folder]    shows dist/ as it will be online\n\n"
+  "  --all          makes all pages again\n"
+  "  --port <n>     for dev and preview\n";
+
+int main(int argc, char **argv) {
+  enum { BUILD, DEV, PREVIEW, NEW } command = BUILD;
+  int port = -1;
+  const char *folder = NULL;
+  for (int i = 1; i < argc; i++) {
+    char *arg = argv[i];
+    if (!strcmp(arg, "--all")) make_all = 1;
+    else if (i == 1 && !strcmp(arg, "dev")) command = DEV;
+    else if (i == 1 && !strcmp(arg, "preview")) command = PREVIEW;
+    else if (i == 1 && !strcmp(arg, "new")) command = NEW;
+    else if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) return fputs(USAGE, stdout), 0;
+    else if (!strcmp(arg, "--version")) return puts(VERSION), 0;
+    else if (!strcmp(arg, "--port") && i + 1 < argc) {
+      char *end;
+      port = strtol(argv[++i], &end, 10);
+      if (*end || port < 0 || port > 65535) fail("%s is no port", argv[i]);
+    } else if (*arg == '-' || folder) return fputs(USAGE, stderr), 2;
+    else folder = arg;
+  }
+  if (command == NEW) return folder ? make_new(folder) : (fputs(USAGE, stderr), 2);
+  if (folder && chdir(folder)) fail("%s: %s", folder, strerror(errno));
+  if (command == BUILD) return build();
+  if (command == PREVIEW && access("dist", F_OK)) fail("there is no dist here: `plumelet` makes it");
+  is_preview = command == PREVIEW;
+  return serve(port);
 }
