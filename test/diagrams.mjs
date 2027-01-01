@@ -33,7 +33,7 @@ const WORDS = "a Été deploy review 🟢 longer-word “q” & it's 12 <br/> <b
 );
 const LINES = ["-->", "---", "-.->", "==>", "--->", "<-->", "--x ", "--o ", "-.-", "==="];
 const JUNK =
-  '[ ] ( ) { } | " -- --> -.-> == & ; : ::: % # < > end style A classDef x fill:#fff subgraph ` \\ 🟢 \n'.split(
+  '[ ] ( ) { } | " -- --> -.-> == & ; : ::: % # < > end style A classDef x fill:#fff subgraph subgraph end \nsubgraph\x20n1 \nend\n ` \\ 🟢 \n'.split(
     " ",
   );
 const words = (n) => Array.from({ length: 1 + random(n) }, () => one(WORDS)).join(" ");
@@ -43,23 +43,52 @@ const right = () => {
   const count = 1 + random(random(8) ? 9 : 40);
   const nodes = Array.from({ length: count }, (_, i) => ({ id: `n${i}`, text: words(6) }));
   const lines = [`${one(["graph", "flowchart"])} ${one(["TD", "TB", "BT", "LR", "RL"])}`];
-  for (const { id, text } of nodes) {
-    const [open, close] = one(SHAPES).split(" ");
-    lines.push(`  ${id}${open}"${text}"${close}`);
-  }
+  const isPlain = !random(2); // boxes alone: then it is known which is which
+  const groups = [];
+  const write = (from, to, depth) => {
+    for (let i = from; i < to; i++) {
+      if (depth < 4 && groups.length < 12 && !random(4)) {
+        const end = i + 1 + random(to - i);
+        const group = { id: `g${groups.length}`, text: words(5), from: i, to: end };
+        groups.push(group);
+        lines.push(`  subgraph ${group.id} ["${group.text}"]`);
+        if (!random(4)) lines.push("  direction LR");
+        write(i, end, depth + 1);
+        lines.push("  end");
+        i = end - 1;
+        continue;
+      }
+      const [open, close] = isPlain ? ["[", "]"] : one(SHAPES).split(" ");
+      lines.push(`  ${nodes[i].id}${open}"${nodes[i].text}"${close}`);
+    }
+  };
+  write(0, count, random(2) ? 9 : 0);
+  // Links of groups, and then all others the same way: no circle
+  const isForward = groups.length > 1 && !random(2);
   let links = 0;
   const texts = [];
   for (let i = random(count * 2); i-- && count > 1;) {
-    const a = random(count);
-    const b = (a + 1 + random(count - 1)) % count;
+    const first = random(count);
+    const second = (first + 1 + random(count - 1)) % count;
+    const [a, b] = isForward && first > second ? [second, first] : [first, second];
     const text = random(3) ? "" : words(3);
     if (text) texts.push(text);
     lines.push(`  n${a} ${one(LINES)}${text && `|${text}|`} n${b}`);
     links++;
   }
+  for (let i = isForward ? random(5) : 0; i--;) {
+    const [a, b] = [
+      one(groups),
+      random(3) ? one(groups) : { id: `n${count - 1}`, from: count - 1 },
+    ];
+    if (a.to > b.from) continue;
+    lines.push(`  ${a.id} ${one(LINES)} ${b.id}`);
+    links++;
+  }
+  if (groups.length && !random(3)) lines.push("  style g0 fill:#eef,stroke:#00f");
   if (!random(3)) lines.push("  classDef hot fill:#f00,color:#fff", "  class n0 hot");
   if (!random(3)) lines.push("  style n0 stroke:#00f,stroke-width:3px");
-  return { code: lines.join("\n"), nodes, links, texts };
+  return { code: lines.join("\n"), nodes, links, texts, groups, isPlain };
 };
 const wrong = () => {
   let code = random(2) ? right().code : "graph TD\n";
@@ -111,6 +140,7 @@ const boxes = (html) => {
 const end = Date.now() + 1000 * Number(process.argv[2] ?? 10);
 let drawn = 0;
 let left = 0;
+let totalGroups = 0;
 do {
   const all = Array.from({ length: PER_BUILD }, (_, i) => (i % 2 ? right() : wrong()));
   all.forEach(({ code }, i) =>
@@ -121,7 +151,7 @@ do {
   );
   const { status, stdout, stderr } = spawnSync(program, [work, "--all"], { encoding: "utf8" });
   if (status !== 0) stop(`failed: ${stdout}${stderr}`, work);
-  all.forEach(({ code, nodes, links, texts }, i) => {
+  all.forEach(({ code, nodes, links, texts, groups, isPlain }, i) => {
     const html = readFileSync(join(work, `dist/p${i}.html`), "utf8");
     if (
       !html.startsWith('<p><a href="/p1">a</a></p>') ||
@@ -147,14 +177,44 @@ do {
         if (a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3])
           stop(`on each other: ${a} and ${b}`, code, html);
     });
+    // Groups have what is in them, and nothing else
+    const sides = (
+      /<g class="subgraphs"[^]*?<\/g>/.exec(html)?.[0].match(/<rect[^>]*>/g) ?? []
+    ).map((rect) => {
+      const at = (name) => Number(new RegExp(` ${name}="([^"]*)"`).exec(rect)[1]);
+      return [at("x"), at("y"), at("x") + at("width"), at("y") + at("height")];
+    });
+    const isInside = (a, b) => a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3];
+    const isApart = (a, b) => a[0] >= b[2] || b[0] >= a[2] || a[1] >= b[3] || b[1] >= a[3];
+    sides.forEach((a, i) => {
+      if (!isInside(a, [0, 0, width, height])) stop("a group out of the picture", code, html);
+      for (const b of [...found, ...sides.slice(i + 1)])
+        if (!isInside(b, a) && !isApart(a, b)) stop(`group ${i} cuts ${b}`, code, html);
+    });
     if (!nodes) return;
+    if (sides.length !== groups.length) stop("a group is missing", code, html);
+    groups.forEach((group, i) => {
+      const has = ({ from, to }) => from >= group.from && to <= group.to;
+      groups.slice(i + 1).forEach((inner, k) => {
+        if (isInside(sides[i + 1 + k], sides[i]) !== has(inner))
+          stop(`group ${i} and another`, code, html);
+      });
+      if (!isPlain) return;
+      found.forEach((box, k) => {
+        if (isInside(box, sides[i]) !== has({ from: k, to: k + 1 }))
+          stop(`n${k} and group ${i}`, code, html);
+      });
+    });
+    totalGroups += groups.length;
     const lines = /<g fill="none"[^]*?<\/g>/.exec(html)?.[0] ?? "";
     if ((lines.match(/<path d="M[^"z]*C?[^"z]*"(?: stroke-[^>]*)?\/>/g) ?? []).length < links)
       stop("a link is missing", code, html);
     const shown = squeeze(plain(html.replace(/^.*?<svg/, "<svg").replace(/<p>.*$/, "")));
-    for (const text of [...nodes.map((node) => node.text), ...texts])
+    for (const text of [...nodes, ...groups].map((node) => node.text).concat(texts))
       if (!shown.includes(squeeze(text))) stop(`missing: ${text}`, code, html);
   });
 } while (Date.now() < end);
 rmSync(work, { recursive: true });
-console.log(`${drawn} diagrams drawn, ${left} left as code: all is there, and apart`);
+console.log(
+  `${drawn} diagrams drawn, with ${totalGroups} groups, ${left} left as code: all is there, and apart`,
+);

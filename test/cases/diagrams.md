@@ -40,3 +40,16 @@ graph LR
   a[\leans left\] --o b[/wide at the bottom\] ==> c[\wide at the top/]
   a --> c & d
 ```
+
+```mermaid
+flowchart LR
+  U[User] --> web
+  subgraph web [Web servers]
+    A --> B
+    subgraph inner
+      C
+    end
+  end
+  web -->|saves| D[(Data)]
+  B --> C
+```

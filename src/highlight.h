@@ -1,7 +1,8 @@
 // highlight.h: colours for code, with `"highlight": true` in site.json. What the
 // converter wrote in <pre><code class="language-js"> gets <span class="k"> around
 // keywords and keys, "s" strings, "c" comments, "n" numbers. It looks at words, not
-// at grammar: what it is not sure about stays as it is.
+// at grammar: what it is not sure about stays as it is. HTML, Vue and Svelte have
+// several languages in them: each part is coloured as its own.
 #pragma once
 #include "base.h"
 #include "diagram.h"
@@ -10,19 +11,21 @@ typedef struct {
   const char *names, *words; // with spaces around each
   const char *line, *open, *close; // comments
   const char *quotes;
-  enum { PLAIN, SHELL, KEYS_BEFORE_COLON, JSON_KEYS, KEYS_BEFORE_EQUALS, TAGS, ANY_CASE } kind;
+  enum { PLAIN, SHELL, KEYS_BEFORE_COLON, JSON_KEYS, KEYS_BEFORE_EQUALS, TAGS, VUE, SVELTE, ANY_CASE } kind;
   int long_quotes; // strings go on after the line: 1: all, 3: those with three quotes
 } Language;
 
 #define C_WORDS " if else for while do switch case default break continue return struct enum union typedef static const extern void int char short long float double unsigned signed sizeof goto inline volatile NULL "
 static const Language LANGUAGES[] = {
   {" bash sh shell zsh console ", " if then else elif fi for while until do done case esac in function export cd echo sudo source return local set alias mkdir rm cp mv ls cat exit ", "#", 0, 0, "\"'", SHELL, 1},
-  {" js jsx ts tsx javascript typescript mjs vue svelte ", " const let var function return if else for while do of in import from export default new await async null undefined true false typeof instanceof class extends this super switch case break continue throw try catch finally yield interface type enum implements readonly as ", "//", "/*", "*/", "\"'`", PLAIN, 0},
+  {" js jsx ts tsx javascript typescript mjs ", " const let var function return if else for while do of in import from export default new await async null undefined true false typeof instanceof class extends this super switch case break continue throw try catch finally yield interface type enum implements readonly as ", "//", "/*", "*/", "\"'`", PLAIN, 0},
   {" python py ", " def class return if elif else for while in import from as with try except finally raise not and or is None True False lambda yield async await pass break continue global nonlocal assert del match case self ", "#", 0, 0, "\"'", PLAIN, 3},
   {" json jsonc json5 ", " true false null ", "//", 0, 0, "\"", JSON_KEYS, 0},
   {" yaml yml ", " true false null ", "#", 0, 0, "\"'", KEYS_BEFORE_COLON, 0},
   {" toml ini env dotenv properties conf ", " true false ", "#", 0, 0, "\"'", KEYS_BEFORE_EQUALS, 0},
-  {" html xml svg ", " ", 0, "<!--", "-->", "\"", TAGS, 1},
+  {" html xml svg ", " ", 0, "<!--", "-->", "\"'", TAGS, 1},
+  {" vue ", " ", 0, "<!--", "-->", "\"'", VUE, 1},
+  {" svelte astro ", " ", 0, "<!--", "-->", "\"'", SVELTE, 1},
   {" css scss less ", " important from to and not ", 0, "/*", "*/", "\"'", KEYS_BEFORE_COLON, 0},
   {" sql ", " select from where and or not null insert into values update set delete create table index view drop alter add primary key foreign references join left right inner outer on group by order having limit offset as distinct union all case when then else end is in like between exists default unique constraint begin commit rollback with returning ", "--", "/*", "*/", "'\"", ANY_CASE, 1},
   {" dockerfile docker ", " FROM RUN CMD LABEL EXPOSE ENV ADD COPY ENTRYPOINT VOLUME USER WORKDIR ARG ONBUILD STOPSIGNAL HEALTHCHECK SHELL AS ", "#", 0, 0, "\"'", PLAIN, 0},
@@ -126,16 +129,6 @@ static void highlight_code(Buf *out, Str s, const Language *is) {
         continue;
       }
     }
-    if (is->kind == TAGS && c == '<') {
-      to = i + size;
-      if (to < s.n && s.p[to] == '/') to++;
-      size_t name = to;
-      while (to < s.n && (in_word((unsigned char)s.p[to]) || s.p[to] == '-' || s.p[to] == ':')) to++;
-      i = name;
-      if (to > name) MARK_AS('k', to);
-      before = '<';
-      continue;
-    }
     if (in_word(c)) {
       to = i;
       while (to < s.n && in_word((unsigned char)s.p[to])) to++;
@@ -152,11 +145,95 @@ static void highlight_code(Buf *out, Str s, const Language *is) {
       continue;
     }
     if (c == '\\' && i + 1 < s.n && s.p[i + 1] != '\n') char_at(s, i + 1, &size), size++; // `\"`
-    if (!blank(c) && c != '-') line_starts = 0;
+    if (!blank(c) && c != '-') line_starts = is->kind == KEYS_BEFORE_COLON && is->open && (c == '{' || c == ';'); // CSS in one line
     i += size, before = c;
   }
 #undef MARK_AS
   add(out, from(s, done));
+}
+
+// `</script>`, from i on: where it starts, or the end
+static size_t end_of_part(Str s, size_t i, Str name) {
+  for (; i < s.n; i++) {
+    size_t at = past(s, i, "</");
+    if (at && s.n - at >= name.n && !strncasecmp(s.p + at, name.p, name.n) && !in_word(at + name.n < s.n ? (unsigned char)s.p[at + name.n] : -1)) return i;
+  }
+  return s.n;
+}
+// The `}` that closes the one before i, with others in it, and strings; 0: there is none
+static size_t end_of_braces(Str s, size_t i, const Language *js) {
+  size_t size;
+  for (int depth = 1; i < s.n; i += size) {
+    int c = char_at(s, i, &size);
+    if (c == '{') depth++;
+    if (c == '}' && !--depth) return i;
+    if (c == '"' || c == '\'' || c == '`') {
+      size_t to = past_string(s, i, c, js);
+      if (to) size = to - i;
+    }
+  }
+  return 0;
+}
+
+static void highlight_any(Buf *out, Str s, const Language *is) {
+  if (is->kind != TAGS && is->kind != VUE && is->kind != SVELTE) { highlight_code(out, s, is); return; }
+  const Language *js = language_named(S("js")), *css = language_named(S("css"));
+  size_t done = 0, size, tag = 0, tag_size = 0; // the name of the tag we are in
+  int in_tag = 0, closes = 0;
+#define KEEP(to) (add(out, (Str){s.p + done, (to) - done}), done = (to))
+#define MARK_AS(kind, to) (KEEP(i), add_span(out, kind, (Str){s.p + i, (to) - i}), done = i = (to))
+#define PART(language, to) (KEEP(i), highlight_code(out, (Str){s.p + i, (to) - i}, language), done = i = (to))
+  for (size_t i = 0; i < s.n;) {
+    size_t to;
+    int c = char_at(s, i, &size);
+    if (is->kind == SVELTE && !i && (to = past(s, 0, "---\n"))) { // Astro has its script there
+      const char *end = memmem(s.p + to, s.n - to, "\n---", 4);
+      if (end) { i = to; PART(js, (size_t)(end - s.p)); i += 4; continue; }
+    }
+    if (!in_tag && (to = past(s, i, is->open))) {
+      size_t end = 0;
+      while (to < s.n && !(end = past(s, to, is->close))) char_at(s, to, &size), to += size;
+      MARK_AS('c', end ? end : s.n);
+      continue;
+    }
+    if (!in_tag && c == '<') {
+      size_t name = i + size;
+      closes = name < s.n && s.p[name] == '/', name += closes;
+      for (to = name; to < s.n && (in_word((unsigned char)s.p[to]) || strchr("-:.", s.p[to]));) to++;
+      int first = name < s.n ? (unsigned char)s.p[name] : 0;
+      if (to == name || !(letter(first) || first >= 0x80)) { i += size; continue; }
+      i = name, tag = name, tag_size = to - name, in_tag = 1;
+      MARK_AS('k', to);
+      continue;
+    }
+    // {{ x }} in Vue, and {x} in Svelte, also in a tag
+    if (c == '{' && (is->kind == SVELTE || (is->kind == VUE && !in_tag && past(s, i, "{{")))) {
+      size_t from = i + (is->kind == VUE ? 2 : 1), end = end_of_braces(s, from, js);
+      if (end) {
+        i = from;
+        if (is->kind == SVELTE && i < end && strchr("#:/@", s.p[i])) { // {#if x}, {:else}
+          for (to = ++i; to < end && in_word((unsigned char)s.p[to]);) to++;
+          if (to > i) MARK_AS('k', to);
+        }
+        PART(js, end);
+        i += is->kind == VUE && i + 1 < s.n && s.p[i + 1] == '}' ? 2 : 1;
+        continue;
+      }
+    }
+    if (in_tag && (c == '"' || c == '\'') && (to = past_string(s, i, c, is))) { MARK_AS('s', to); continue; }
+    i += size;
+    if (!in_tag || c != '>') continue;
+    in_tag = 0;
+    Str name = {s.p + tag, tag_size};
+    int is_script = name.n == 6 && !strncasecmp(name.p, "script", 6), is_style = name.n == 5 && !strncasecmp(name.p, "style", 5);
+    if (closes || s.p[i - size - 1] == '/' || (!is_script && !is_style)) continue;
+    to = end_of_part(s, i, name);
+    PART(is_script ? js : css, to);
+  }
+  KEEP(s.n);
+#undef PART
+#undef MARK_AS
+#undef KEEP
 }
 
 static int highlights, draws; // what site.json asks for
@@ -195,7 +272,7 @@ static int change_code(Buf *html, Buf *out, Shift **shifts, size_t *shift_count,
       kept = stop + sizeof(END) - 1;
     } else {
       add(out, (Str){kept, code - kept});
-      highlight_code(out, (Str){code, stop - code}, is);
+      highlight_any(out, (Str){code, stop - code}, is);
       kept = stop;
     }
     if (*shift_count == *shift_room) *shifts = realloc(*shifts, (*shift_room = *shift_room * 2 + 16) * sizeof(Shift));

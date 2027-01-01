@@ -28,13 +28,13 @@ writeFileSync(
 );
 
 const languages =
-  "bash js python json yaml toml html css sql dockerfile makefile nginx c cpp java go rust ruby r none".split(
+  "bash js python json yaml toml html vue svelte css sql dockerfile makefile nginx c cpp java go rust ruby r none".split(
     " ",
   );
 const parts = [
   ..."\"'`\\/#*-<>&;:=.,(){}[]$@!|~+ \n\t",
   ..."\n\n\n      ",
-  ..."if for a x1 é 12 1.5 0xff true null # // /* */ <!-- --> \"\"\" ''' -- $# &amp; &lt; </code> https://x.y <span> key: key=".split(
+  ..."if for a x1 é 12 1.5 0xff true null # // /* */ <!-- --> \"\"\" ''' -- $# &amp; &lt; </code> https://x.y <span> key: key= <script> </script> <style> </style> {{ }} {#if {:else} <a :b='c'> --- <!-- \\".split(
     " ",
   ),
 ];

@@ -11,7 +11,7 @@
 #include <limits.h>
 #include <stdint.h>
 
-enum { PX = 16, MOST_NODES = 250, MOST_LINKS = 500, MOST_BENDS = 8000, LINE = 20 * PX, HEAD = 8 * PX };
+enum { PX = 16, MOST_NODES = 250, MOST_GROUPS = 40, MOST_LINKS = 500, MOST_BENDS = 8000, LINE = 20 * PX, HEAD = 8 * PX };
 typedef struct { Str fill, stroke, width, color, dash; } Paint;
 typedef enum { BOX, ROUND, STADIUM, DOUBLE, CYLINDER, CIRCLE, DIAMOND, HEXAGON, LEAN_RIGHT, LEAN_LEFT, WIDE_BELOW, WIDE_ABOVE } Shape;
 typedef enum { NODE, LABEL, BEND } Part;
@@ -24,7 +24,15 @@ typedef struct {
   int width, height; // as it is seen
   int across, along; // the same, in the direction of the layers
   int layer, order, at, start; // `at`: its middle, across; `start`: along
+  int group, has_shape;
+  uint64_t named_in; // which groups
 } Box;
+typedef struct { // a subgraph
+  Str id;
+  Box title;
+  int parent, rank, first, last; // layers
+  int left, right, before, after; // its sides; and how far it goes before its first layer and after its last
+} Group;
 typedef struct {
   int from, to, steps;
   int turned; // against the layers
@@ -33,6 +41,7 @@ typedef struct {
   Str text;
   int label, first, count; // which bends, in `chain`
   int off_from, off_to;
+  int from_group, to_group; // or -1
 } Link;
 typedef struct { int a, b, link; } Piece; // of a link, from a layer to the next
 typedef struct { Str name; Paint look; } Class;
@@ -44,6 +53,8 @@ typedef struct {
   Link links[MOST_LINKS];
   Class classes[40];
   int *chain;
+  Group groups[MOST_GROUPS];
+  int group_count, open, names_groups; // `open`: the one that is being read, or -1; `names_groups`: some link does
   char direction; // D, U, R or L
 } Diagram;
 
@@ -56,6 +67,7 @@ static void *scrap(Diagram *d, size_t size) { // zeroed, until the end of the di
 
 // ---- Reading
 
+static int is_in(Diagram *d, int group, int outer);
 static int next_code(Str *s) { // a character of UTF-8
   unsigned char c = *s->p;
   int size = c < 0xC0 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4, code = c < 0x80 ? c : size == 1 ? 0 : c & (0xFF >> (size + 1));
@@ -144,6 +156,11 @@ static int find_node(Diagram *d, Str id) {
   return -1;
 }
 
+static int find_group(Diagram *d, Str id) {
+  for (int i = 0; i < d->group_count; i++) if (same(d->groups[i].id, id)) return i;
+  return -1;
+}
+
 // `fill:#fff,stroke:red`. Only what is known, as it goes into an attribute.
 static int read_look(Str s, Paint *look) {
   s = trim(s);
@@ -193,9 +210,11 @@ static int read_box(Diagram *d, Str *s) { // which; -1: not known
     if (d->node_count == MOST_NODES) return -1;
     at = d->node_count++;
     d->nodes[at].id = id;
+    d->nodes[at].group = -1;
     if (!read_text(&d->nodes[at], id)) return -1;
   }
   Box *node = &d->nodes[at];
+  if (d->open >= 0) node->named_in |= (uint64_t)1 << d->open;
   if (s->n && strchr("[({", *s->p)) {
     size_t i = 0;
     for (; i < sizeof(SHAPES) / sizeof(*SHAPES); i++) {
@@ -211,7 +230,7 @@ static int read_box(Diagram *d, Str *s) { // which; -1: not known
       }
       const char *close = memmem(rest.p + quoted, rest.n - quoted, SHAPES[i].close.p, SHAPES[i].close.n);
       if (!close || !read_text(node, (Str){rest.p, close - rest.p})) continue;
-      node->shape = SHAPES[i].shape;
+      node->shape = SHAPES[i].shape, node->has_shape = 1;
       *s = from(rest, close - rest.p + SHAPES[i].close.n);
       break;
     }
@@ -297,10 +316,11 @@ static int read_statement(Diagram *d, Str s) {
     if (is_style && !read_look(rest, &look)) return 0;
     while (names.n) {
       Str id = read_id(&names);
-      int at = find_node(d, id);
-      if (at < 0) return 0;
-      if (is_style) add_look(&d->nodes[at].own, &look);
-      else if (!add_class(d, &d->nodes[at], rest)) return 0;
+      int at = find_node(d, id), g = find_group(d, id);
+      if (at < 0 && g < 0) return 0;
+      Box *box = g < 0 ? &d->nodes[at] : &d->groups[g].title;
+      if (is_style) add_look(&box->own, &look);
+      else if (!add_class(d, box, rest)) return 0;
       if (names.n && *names.p != ',') return 0;
       if (names.n) names = from(names, 1);
     }
@@ -309,7 +329,7 @@ static int read_statement(Diagram *d, Str s) {
   int left[20], right[20], left_count = read_boxes(d, &s, left);
   if (!left_count) return 0;
   for (skip_spaces(&s); s.n; skip_spaces(&s)) {
-    Link link = {0};
+    Link link = {.from_group = -1, .to_group = -1};
     if (*s.p == '<') link.tail = '>', s = from(s, 1);
     if (!read_line(&s, &link, 0)) return 0;
     skip_spaces(&s);
@@ -346,6 +366,57 @@ static Str next_statement(Str *s) { // up to `;` or the end of the line, and no 
     if (!s->n) return (Str){0};
   }
 }
+// `subgraph id [Title]`, or `subgraph Title`
+static int open_group(Diagram *d, Str s) {
+  if (!s.n || d->group_count == MOST_GROUPS) return 0;
+  Group *group = &d->groups[d->group_count];
+  Str rest = s, id = read_id(&rest);
+  rest = trim(rest);
+  if (id.n && rest.n && *rest.p == '[') {
+    if (rest.p[rest.n - 1] != ']') return 0;
+    s = (Str){rest.p + 1, rest.n - 2};
+  } else {
+    id = s.n > 1 && *s.p == '"' ? trim((Str){s.p + 1, s.n - 2}) : s;
+  }
+  if (!read_text(&group->title, s) || find_group(d, id) >= 0) return 0;
+  group->id = id, group->parent = d->open;
+  d->open = d->group_count++;
+  return 1;
+}
+static void close_group(Diagram *d) { // what is named in two groups is in the one that ends first
+  for (int i = 0; i < d->node_count; i++) {
+    if (d->nodes[i].group < 0 && d->nodes[i].named_in >> d->open & 1) d->nodes[i].group = d->open;
+  }
+  d->open = d->groups[d->open].parent;
+}
+// `one --> two`, of groups: these are no nodes. 0: what that means is not clear.
+static int find_named_groups(Diagram *d) {
+  int *now = scrap(d, d->node_count * sizeof(int)), *group = scrap(d, d->node_count * sizeof(int)), count = 0;
+  for (int i = 0; i < d->node_count; i++) {
+    Box *node = &d->nodes[i];
+    group[i] = find_group(d, node->id);
+    now[i] = group[i] < 0 ? count : -1;
+    if (group[i] < 0) d->nodes[count++] = *node;
+    else if (node->has_shape || node->named_in || node->look.fill.n) return 0;
+  }
+  d->node_count = count;
+  for (int i = 0; i < d->link_count; i++) {
+    Link *link = &d->links[i];
+    link->from_group = group[link->from], link->to_group = group[link->to];
+    link->from = now[link->from], link->to = now[link->to];
+    int a = link->from_group, b = link->to_group;
+    if (a >= 0 && is_in(d, b >= 0 ? b : d->nodes[link->to].group, a)) return 0;
+    if (b >= 0 && is_in(d, a >= 0 ? a : d->nodes[link->from].group, b)) return 0;
+    d->names_groups |= a >= 0 || b >= 0;
+  }
+  for (int g = 0; g < d->group_count; g++) { // none is empty
+    int i = 0;
+    while (i < count && !is_in(d, d->nodes[i].group, g)) i++;
+    if (i == count) return 0;
+  }
+  return 1;
+}
+
 static int read_diagram(Diagram *d, Str s) {
   if (memmem(s.p, s.n, "%%{", 3)) return 0; // settings
   Str first = next_statement(&s), word = read_id(&first);
@@ -366,8 +437,19 @@ static int read_diagram(Diagram *d, Str s) {
     if (!name.n || d->class_count == 40 || !read_look(line, &look)) return 0;
     d->classes[d->class_count++] = (Class){name, look};
   }
-  for (Str line; (line = next_statement(&s)).n;) if (!read_statement(d, line)) return 0;
-  return d->node_count > 0;
+  d->open = -1;
+  for (Str line; (line = next_statement(&s)).n;) {
+    if (starts(line, S("subgraph")) && (line.n == 8 || blank(line.p[8]))) {
+      if (!open_group(d, trim(from(line, 8)))) return 0;
+    } else if (d->open >= 0 && same(line, S("end"))) {
+      close_group(d);
+    } else if (d->open >= 0 && starts(line, S("direction "))) {
+      // All goes in the direction of the whole
+    } else if (!read_statement(d, line)) {
+      return 0;
+    }
+  }
+  return d->node_count > 0 && d->open < 0 && (!d->group_count || find_named_groups(d));
 }
 
 // ---- Where all goes
@@ -563,6 +645,8 @@ static int apart(Box *a, Box *b) { // the least, between their middles
   return (a->across + b->across) / 2 + gap;
 }
 
+#include "groups.h"
+
 // Each layer in turn: near the others, and as far from each other as they have to be.
 // Those that would be too near move as one, to the middle of where they want to be.
 static void find_places(Diagram *d, Rows *r) {
@@ -708,19 +792,29 @@ static void put_head(Pen *pen, char head, int across, int tip, int way) { // way
   }
 }
 
+// Where a group starts or ends, along
+static int group_edge(Diagram *d, int group, Band *bands, int is_end) {
+  Group *g = &d->groups[group];
+  return is_end ? bands[g->last].from + bands[g->last].size + g->after : bands[g->first].from - g->before;
+}
+
 static void put_link_line(Pen *pen, Link *link, Band *bands) {
   Diagram *d = pen->d;
   Buf *out = pen->out;
   Box *first = &d->nodes[link->from], *last = &d->nodes[link->to];
   char head = link->turned ? link->tail : link->head, tail = link->turned ? link->head : link->tail;
   int at = first->at + link->off_from, along = first->start + first->along / 2 + edge_at(d, first, link->off_from);
+  if (link->from_group >= 0) along = group_edge(d, link->from_group, bands, 1);
   int start = along, start_at = at, drawn;
+  int tip = link->to_group >= 0 ? group_edge(d, link->to_group, bands, 0) : last->start + last->along / 2 - edge_at(d, last, link->off_to);
   add(out, S("<path d=\"")), put_point(pen, 'M', at, drawn = along + (tail ? HEAD : 0));
   for (int i = 0; i <= link->count; i++) {
     Box *next = i < link->count ? &d->nodes[d->chain[link->first + i]] : last;
     int to = next->at + (next == last ? link->off_to : 0);
     Band *band = &bands[next->layer], *before = &bands[next->layer - 1];
     int from = before->from + before->size + (i == 0 && tail ? HEAD : 0), end = band->from - (next == last && head ? HEAD : 0);
+    if (from < drawn) from = drawn;
+    if (next == last && link->to_group >= 0) end = tip - (head ? HEAD : 0);
     if (to != at) {
       if (from > drawn) put_point(pen, 'L', at, from);
       put_point(pen, 'C', at, (from + end) / 2), put_point(pen, 0, to, (from + end) / 2), put_point(pen, 0, to, end);
@@ -731,7 +825,6 @@ static void put_link_line(Pen *pen, Link *link, Band *bands) {
       put_point(pen, 'M', at, drawn = next->start + next->along);
     }
   }
-  int tip = last->start + last->along / 2 - edge_at(d, last, link->off_to);
   put_point(pen, 'L', at, tip - (head ? HEAD : 0)), add_char(out, '"');
   if (link->line == '.') add(out, S(" stroke-dasharray=\"4 4\""));
   if (link->line == '=') add(out, S(" stroke-width=\"3\""));
@@ -746,6 +839,13 @@ static void put_polygon(Buf *out, const int *points, int count) {
   add(out, S("<path d=\""));
   for (int i = 0; i < count; i++) add_char(out, i ? 'L' : 'M'), put_number(out, points[2 * i]), add_char(out, ' '), put_number(out, points[2 * i + 1]);
   add(out, S("z\""));
+}
+static void put_looks(Buf *out, Paint *look) {
+  put_attribute(out, "fill", look->fill);
+  if (look->fill.n) add(out, S(" fill-opacity=\"1\""));
+  put_attribute(out, "stroke", look->stroke);
+  if (look->stroke.n) add(out, S(" stroke-opacity=\"1\""));
+  put_attribute(out, "stroke-width", look->width), put_attribute(out, "stroke-dasharray", look->dash);
 }
 static void put_shape(Pen *pen, Box *node) {
   Buf *out = pen->out;
@@ -772,17 +872,24 @@ static void put_shape(Pen *pen, Box *node) {
     int corner = node->shape == STADIUM ? h / 2 : node->shape == ROUND ? 10 * PX : 3 * PX;
     add(out, S("<rect")), put_numbers(out, (const char *[]){"x", "y", "width", "height", "rx"}, (int[]){l, t, w, h, corner}, 5);
   }
-  Paint *look = &node->look;
-  put_attribute(out, "fill", look->fill);
-  if (look->fill.n) add(out, S(" fill-opacity=\"1\""));
-  put_attribute(out, "stroke", look->stroke);
-  if (look->stroke.n) add(out, S(" stroke-opacity=\"1\""));
-  put_attribute(out, "stroke-width", look->width), put_attribute(out, "stroke-dasharray", look->dash);
-  add(out, S("/>"));
+  put_looks(out, &node->look), add(out, S("/>"));
   if (node->shape == DOUBLE) {
     add(out, S("<path d=\"M")), put_number(out, l + 8 * PX), add_char(out, ' '), put_number(out, t), add_char(out, 'V'), put_number(out, b);
     add_char(out, 'M'), put_number(out, r - 8 * PX), add_char(out, ' '), put_number(out, t), add_char(out, 'V'), put_number(out, b), add(out, S("\"/>"));
   }
+}
+
+static void group_corner(Pen *pen, Group *group, Band *bands, int *x, int *y, int *right, int *bottom) {
+  int g = group - pen->d->groups, start = group_edge(pen->d, g, bands, 0), end = group_edge(pen->d, g, bands, 1);
+  int x1, y1, x2, y2;
+  to_screen(pen, group->left, start, &x1, &y1), to_screen(pen, group->right, end, &x2, &y2);
+  *x = x1 < x2 ? x1 : x2, *y = y1 < y2 ? y1 : y2, *right = x1 < x2 ? x2 : x1, *bottom = y1 < y2 ? y2 : y1;
+}
+static void put_group(Pen *pen, Group *group, Band *bands) {
+  int x, y, right, bottom;
+  group_corner(pen, group, bands, &x, &y, &right, &bottom);
+  add(pen->out, S("<rect")), put_numbers(pen->out, (const char *[]){"x", "y", "width", "height", "rx"}, (int[]){x, y, right - x, bottom - y, 6 * PX}, 5);
+  put_looks(pen->out, &group->title.look), add(pen->out, S("/>"));
 }
 
 // Black or white, for a fill like #e1f5fe. Other fills: black, which most of them need.
@@ -811,6 +918,19 @@ static void put_text(Pen *pen, Box *node) {
     add_char(out, '>'), add_escaped(out, node->lines[i]), add(out, S("</text>"));
   }
 }
+static void put_title(Pen *pen, Group *group, Band *bands) { // at the top left, where fewer links come in
+  Buf *out = pen->out;
+  int x, y, right, bottom;
+  group_corner(pen, group, bands, &x, &y, &right, &bottom);
+  y += 20 * PX;
+  for (int i = 0; i < group->title.line_count; i++, y += LINE) {
+    if (!group->title.lines[i].n) continue;
+    add(out, S("<text")), put_numbers(out, (const char *[]){"x", "y"}, (int[]){x + PAD, y}, 2), add(out, S(" text-anchor=\"start\" font-weight=\"600\""));
+    Paint *look = &group->title.look;
+    if (look->color.n || look->fill.n) put_attribute(out, "fill", look->color.n ? look->color : color_on(look->fill));
+    add_char(out, '>'), add_escaped(out, group->title.lines[i]), add(out, S("</text>"));
+  }
+}
 static void put_words(Buf *out, Box *node) {
   for (int i = 0, first = 1; i < node->line_count; i++) {
     if (!node->lines[i].n) continue;
@@ -819,13 +939,27 @@ static void put_words(Buf *out, Box *node) {
   }
 }
 
+static Box *end_of(Diagram *d, Link *link, int is_to) {
+  int group = is_to ? link->to_group : link->from_group;
+  return group >= 0 ? &d->groups[group].title : &d->nodes[is_to ? link->to : link->from];
+}
+
 static int lay_out(Diagram *d) { // adds the bends and the texts of links; 0: it is too large
   int real = d->node_count, count = real, pieces = 0;
+  find_spans(d);
+  for (int g = 0; g < d->group_count; g++) count += d->groups[g].last + 1 - d->groups[g].first;
   for (int i = 0; i < d->link_count; i++) count += d->nodes[d->links[i].to].layer - d->nodes[d->links[i].from].layer - 1;
   if (count > MOST_BENDS) return 0;
   Box *nodes = scrap(d, count * sizeof(Box));
   memcpy(nodes, d->nodes, real * sizeof(Box));
   d->nodes = nodes, d->chain = scrap(d, count * sizeof(int));
+  for (int g = d->group_count; g--;) { // where a group has nothing
+    for (int l = d->groups[g].first; l <= d->groups[g].last; l++) {
+      int n = 0;
+      while (n < d->node_count && (nodes[n].layer != l || !is_in(d, nodes[n].group, g))) n++;
+      if (n == d->node_count) nodes[d->node_count++] = (Box){.kind = FILL, .layer = l, .group = g};
+    }
+  }
   Rows r = {.rows = scrap(d, d->layers * sizeof(int *)), .sizes = scrap(d, d->layers * sizeof(int)), .pieces = scrap(d, (count + d->link_count) * sizeof(Piece))};
   for (int i = 0; i < d->link_count; i++) {
     Link *link = &d->links[i];
@@ -833,7 +967,7 @@ static int lay_out(Diagram *d) { // adds the bends and the texts of links; 0: it
     link->first = d->chain_count;
     for (int l = from + 1; l < to; l++) {
       int n = d->node_count++;
-      nodes[n] = (Box){.kind = BEND, .layer = l};
+      nodes[n] = (Box){.kind = BEND, .layer = l, .group = d->group_count ? group_of_bend(d, link, l) : -1};
       if (link->text.n && l == (from + to) / 2) {
         nodes[n].kind = LABEL, link->label = n;
         if (!read_text(&nodes[n], link->text)) return 0;
@@ -856,11 +990,20 @@ static int lay_out(Diagram *d) { // adds the bends and the texts of links; 0: it
     if (up) r.first_up = first, r.ups = list;
     else r.first_down = first, r.downs = list;
   }
+  count = d->node_count;
   for (int n = 0; n < count; n++) r.sizes[nodes[n].layer]++;
   for (int l = 0; l < d->layers; l++) r.rows[l] = scrap(d, (r.sizes[l] + 1) * sizeof(int)), r.sizes[l] = 0;
   char *seen = scrap(d, count);
   for (int l = 0; l < d->layers; l++) for (int n = 0; n < count; n++) if (nodes[n].layer == l) visit(d, &r, n, seen);
   find_order(d, &r);
+  if (d->group_count) {
+    Rules rules;
+    find_group_order(d, &r);
+    spread_links(d, &r);
+    if (!make_rules(d, &r, &rules)) return 0;
+    find_group_places(d, &r, &rules);
+    return 1;
+  }
   spread_links(d, &r);
   find_places(d, &r);
   straighten(d, &r);
@@ -887,7 +1030,9 @@ static int draw_diagram(Buf *out, Str code) {
     d->links[i].text = trim(d->links[i].text);
     if (d->links[i].text.n && !read_text(&test, d->links[i].text)) goto done;
   }
-  find_layers(d);
+  for (int g = 0; g < d->group_count; g++) add_look(&d->groups[g].title.look, &d->groups[g].title.own);
+  if (!d->names_groups) find_layers(d);
+  else if (!find_group_layers(d)) goto done;
   if (!lay_out(d)) goto done;
 
   // How thick each layer is, and how far from the next: more where links go far to a side
@@ -911,22 +1056,38 @@ static int draw_diagram(Buf *out, Str code) {
       at = to;
     }
   }
-  int along = margin, is_down = d->direction == 'D' || d->direction == 'U';
+  int is_down = is_upright(d), along, *starts = scrap(d, d->layers * sizeof(int)), *ends = scrap(d, d->layers * sizeof(int));
+  find_edges(d, starts, ends);
+  for (int g = 0; g < d->group_count; g++) {
+    if (d->groups[g].left < left) left = d->groups[g].left;
+    if (d->groups[g].right > right) right = d->groups[g].right;
+  }
+  for (int again = 0, tight = -1; tight; again++) { // and again, when a group is shorter than its title
+  tight = 0;
+  along = margin + starts[0];
   for (int l = 0; l < d->layers; l++) {
     if (l) {
       int gap = has_node[l] && has_node[l - 1] ? (is_down ? 40 : 28) * PX : (is_down ? 28 : 18) * PX, more = slant[l] / 4;
       if (more > 90 * PX) more = 90 * PX;
-      along += more > gap ? more : gap;
+      along += (more > gap ? more : gap) + ends[l - 1] + starts[l];
     }
     bands[l].from = along, along += bands[l].size;
+  }
+  for (int g = 0; g < d->group_count && !is_down && again < 2 * MOST_GROUPS; g++) {
+    Group *group = &d->groups[g];
+    Band *last = &bands[group->last];
+    int more = title_width(group) - (last->from + last->size + group->after - bands[group->first].from + group->before);
+    if (more > 0) { last->size += more, tight = 1; break; }
+  }
   }
   for (int n = 0; n < d->node_count; n++) {
     Box *node = &d->nodes[n];
     node->at += margin - left;
     node->start = bands[node->layer].from + (bands[node->layer].size - node->along) / 2;
   }
+  for (int g = 0; g < d->group_count; g++) d->groups[g].left += margin - left, d->groups[g].right += margin - left;
   int across = right - left + 2 * margin;
-  along += margin;
+  along += margin + ends[d->layers - 1];
 #define WHOLE(n) (((n) + PX - 1) / PX * PX)
   Pen pen = {d, out, WHOLE(is_down ? across : along), WHOLE(is_down ? along : across)};
 #undef WHOLE
@@ -938,15 +1099,31 @@ static int draw_diagram(Buf *out, Str code) {
   for (int i = 0; i < d->link_count; i++) {
     Link *link = &d->links[i];
     if (!first) add(out, S(", "));
-    put_words(out, &d->nodes[link->turned ? link->to : link->from]), add(out, S(" → "));
+    put_words(out, end_of(d, link, link->turned)), add(out, S(" → "));
     if (link->text.n) put_words(out, &d->nodes[link->label]), add(out, S(": "));
-    put_words(out, &d->nodes[link->turned ? link->from : link->to]), first = 0;
+    put_words(out, end_of(d, link, !link->turned)), first = 0;
   }
   for (int n = 0; !d->link_count && n < d->node_count; n++) {
+    if (d->nodes[n].kind != NODE) continue;
     if (n) add(out, S(", "));
     put_words(out, &d->nodes[n]);
   }
+  for (int g = 0; g < d->group_count; g++) {
+    add(out, S("; ")), put_words(out, &d->groups[g].title), add(out, S(": "));
+    first = 1;
+    for (int i = 0; i < d->node_count + d->group_count; i++) {
+      int is_group = i >= d->node_count, k = i - d->node_count;
+      if (is_group ? d->groups[k].parent != g : d->nodes[i].group != g || d->nodes[i].kind != NODE) continue;
+      if (!first) add(out, S(", "));
+      put_words(out, is_group ? &d->groups[k].title : &d->nodes[i]), first = 0;
+    }
+  }
   add(out, S("\" font-size=\"14\" text-anchor=\"middle\" fill=\"currentColor\" stroke=\"none\">"));
+  if (d->group_count) {
+    add(out, S("<g class=\"subgraphs\" fill-opacity=\".04\" stroke=\"currentColor\" stroke-opacity=\".3\">"));
+    for (int g = 0; g < d->group_count; g++) put_group(&pen, &d->groups[g], bands);
+    add(out, S("</g>"));
+  }
   if (d->link_count) {
     add(out, S("<g fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" opacity=\".65\">"));
     for (int i = 0; i < d->link_count; i++) put_link_line(&pen, &d->links[i], bands);
@@ -955,7 +1132,8 @@ static int draw_diagram(Buf *out, Str code) {
   add(out, S("<g fill-opacity=\".06\" stroke=\"currentColor\" stroke-opacity=\".5\">"));
   for (int n = 0; n < d->node_count; n++) if (d->nodes[n].kind == NODE) put_shape(&pen, &d->nodes[n]);
   add(out, S("</g>"));
-  for (int n = 0; n < d->node_count; n++) if (d->nodes[n].kind != BEND) put_text(&pen, &d->nodes[n]);
+  for (int n = 0; n < d->node_count; n++) if (d->nodes[n].kind < BEND) put_text(&pen, &d->nodes[n]);
+  for (int g = 0; g < d->group_count; g++) put_title(&pen, &d->groups[g], bands);
   add(out, S("</svg></div>"));
   is_drawn = 1;
 done:

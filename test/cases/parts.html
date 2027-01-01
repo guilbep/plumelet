@@ -1,0 +1,42 @@
+<pre><code class="language-html">&lt;!doctype html&gt;
+<span class="c">&lt;!-- a &lt;b&gt; --&gt;</span>
+&lt;<span class="k">a</span> href=<span class="s">&quot;x&quot;</span> title=<span class="s">'it is 12'</span>&gt;It's &quot;text&quot; if 12 &amp;amp; for&lt;/<span class="k">a</span>&gt;
+&lt;<span class="k">script</span> type=<span class="s">&quot;module&quot;</span>&gt;
+  <span class="k">const</span> a = <span class="s">&quot;&lt;/b&gt;&quot;</span>; <span class="c">// no</span>
+  <span class="k">if</span> (a &lt; <span class="n">12</span>) go();
+&lt;/<span class="k">script</span>&gt;
+&lt;<span class="k">style</span>&gt;
+  a { <span class="k">color</span>: red; <span class="c">/* c */</span> }
+&lt;/<span class="k">style</span>&gt;
+&lt;<span class="k">br</span>/&gt;&lt;<span class="k">p</span>&gt;return&lt;/<span class="k">p</span>&gt;
+</code></pre>
+<pre><code class="language-vue">&lt;<span class="k">script</span> setup lang=<span class="s">&quot;ts&quot;</span>&gt;
+<span class="k">import</span> { ref } <span class="k">from</span> <span class="s">&quot;vue&quot;</span>;
+<span class="k">const</span> n = ref(<span class="n">0</span>);
+&lt;/<span class="k">script</span>&gt;
+
+&lt;<span class="k">template</span>&gt;
+  &lt;<span class="k">my-button</span> v-if=<span class="s">&quot;n &gt; 1&quot;</span> :to=<span class="s">&quot;{ a: 1 }&quot;</span> @click=<span class="s">&quot;n++&quot;</span>&gt;{{ n ? <span class="s">&quot;{yes}&quot;</span> : <span class="k">null</span> }} for {n}&lt;/<span class="k">my-button</span>&gt;
+&lt;/<span class="k">template</span>&gt;
+
+&lt;<span class="k">style</span> scoped&gt;
+.a { <span class="k">margin</span>: <span class="n">0</span> }
+&lt;/<span class="k">style</span>&gt;
+</code></pre>
+<pre><code class="language-svelte">&lt;<span class="k">script</span>&gt;
+  <span class="k">let</span> { items = [] } = $props();
+&lt;/<span class="k">script</span>&gt;
+
+{#<span class="k">each</span> items <span class="k">as</span> item (item.id)}
+  &lt;<span class="k">li</span> class:on={item.on} onclick={() =&gt; { go(<span class="s">&quot;}&quot;</span>); }}&gt;{item.name} if&lt;/<span class="k">li</span>&gt;
+{:<span class="k">else</span>}
+  &lt;<span class="k">p</span>&gt;none&lt;/<span class="k">p</span>&gt;
+{/<span class="k">each</span>}
+</code></pre>
+<pre><code class="language-astro">---
+<span class="k">const</span> title = <span class="s">&quot;Hi&quot;</span>;
+---
+&lt;<span class="k">h1</span>&gt;{title}&lt;/<span class="k">h1</span>&gt;
+</code></pre>
+<pre><code class="language-html">&lt;<span class="k">script</span>&gt;never closed <span class="k">if</span>
+</code></pre>

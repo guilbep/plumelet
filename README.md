@@ -35,6 +35,8 @@ plumelet my-site                    # makes the site, in my-site/dist
 plumelet preview my-site            # shows my-site/dist as it will be online
 ```
 
+`plumelet --help` has the rest: `plumelet help templates`, `settings`, `markdown` and `site` tell what you can write, without leaving the terminal.
+
 In `dev`, a change to a stylesheet shows in 3 to 15 ms, without loading the page again: what you typed, opened or scrolled to stays. A page that a change does not touch stays as it is. Mistakes show in the page.
 
 ## Speed
@@ -182,11 +184,38 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | `images`, `rewriteLinks`, `sitemaps`, `notFound`, `redirect`, `webManifest` | `false` turns it off |
 | `imageWidth`, `imageDimensions` | [how images in Markdown are shown](#in-several-sizes) |
 | `search` | `true` makes `dist/search-en.json`, for a search in the browser |
-| `highlight` | `true` puts `<span class="k">` around keywords and keys in code, `s` strings, `c` comments, `n` numbers. The colours are yours |
-| `diagrams` | `true` draws the flowcharts of Mermaid (<code>```mermaid</code>) as SVG, without a script in the browser: [all but subgraphs](src/diagram.h). Other diagrams stay code |
+| `highlight` | `true` puts `<span class="k">` around keywords and keys in code, `s` strings, `c` comments, `n` numbers. The colours are yours. In HTML, Vue, Svelte and Astro, scripts and styles are coloured as what they are |
+| `diagrams` | `true` draws the flowcharts of Mermaid (<code>```mermaid</code>) as SVG, without a script in the browser. Subgraphs go in the direction of the whole. Other diagrams [stay code](src/diagram.h) |
 | `folders` | `true` makes `/about/` and `about/index.html`, which a server without settings finds, instead of `/about` |
 | `redirects` | `{ "/old/": "/new/" }` makes a page at the old address that leads to the new one |
 | `checks` | `"error"`: the program fails when a link or translation is missing |
+
+### First lines of a page
+
+Names and values at the top of a Markdown page are for its layout, and for lists of pages:
+
+```yaml
+---
+title: About us
+hero:
+  title: Hello
+  image: cat.jpg
+links:
+  - text: Docs
+    url: /docs
+tags: [a, b]
+---
+```
+
+| | |
+| - | - |
+| `{{ page.hero.title }}` | a value in another |
+| `{{ if page.hero }} … {{ end }}` | when there is one |
+| `{{ page.links.0.url }}` | of the first link: lists start at 0 |
+| `{{ page.tags }}` | `a, b` |
+| `{{ each post in pages blog }}{{ post.hero.title }}{{ end }}` | of other pages |
+
+It is the part of YAML that pages use: values in others, lists, quotes, and texts of several lines with `|` and `>`. All values are texts. What Plumelet does not know, as `&` and `*`, is an error that names the line; it does not guess.
 
 ### Coming from Eta
 
@@ -240,6 +269,25 @@ A `?` is for code that depends on what you want. What to do then:
 
 If your templates are mostly code, [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic) is the better choice. It runs Eta, and uses the same `routes.config.json`, `src/data` and Markdown.
 
+### Coming from Zensical or Material for MkDocs
+
+The Markdown mostly stays as it is: notes with `!!!` and `???`, tables, lists to tick off, Mermaid flowcharts, links to `.md` files, and images next to pages.
+
+1. `plumelet new --docs my-docs` makes the site, with a menu, a search and a dark mode.
+2. Copy what is in `docs/` to `my-docs/src/pages`.
+3. Write `nav` into `routes.config.json`: a page is `{ "key": "guide/install", "title": "Install" }`, its file without `.md`, and a section is `{ "section": "Guide", "pages": [ … ] }`. Two levels deep.
+4. In `site.json`, `"folders": true` keeps addresses as `/guide/install/`. `"diagrams": true` and `"highlight": true` are the same as there.
+5. `plumelet dev my-docs`. It names links and images that lead nowhere.
+
+| Zensical | Plumelet |
+| - | - |
+| `site_name`, `site_url` | the layout, and `siteUrl` in `site.json` |
+| `theme`, `extra_css` | `src/layouts/main.html` and `src/assets/css`: they are yours to change |
+| `plugins: search` | `"search": true` |
+| `repo_url`, `edit_uri` | a link in the layout: `https://…/src/pages/{{ page.key }}.md` |
+| plugins, macros, `mkdocstrings` | nothing: a script can write the `.md` files before |
+| diagrams other than flowcharts | stay code |
+
 ## Documentation
 
 `plumelet new --docs <folder>` starts a documentation site with a menu, a search, a table of contents and a dark mode. What it is made of works in any layout:
@@ -276,7 +324,8 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 - `fuzz` makes random pages, and compares the fast converter with md4c, and the assembly with C. `compare.mjs` compares both with the plugin.
 - `fuzz-site.mjs` builds sites with random mistakes in their templates, settings and pages.
 - `highlight.mjs` takes the colours out of random code again, which has to leave the same text.
-- `diagrams.mjs` draws random flowcharts: nothing may be missing, and no two boxes on each other.
+- `diagrams.mjs` draws random flowcharts: nothing may be missing, no two boxes on each other, and in a subgraph only what belongs there.
+- `fields.mjs` reads random frontmatter, and compares it with the `yaml` package.
 - `fuzz-dev.mjs` changes, moves, links and deletes files at random while `plumelet dev` runs, which then has to have what a new build makes.
 - `minify-check.mjs` does that for HTML and CSS. `minify-js-check.mjs` has Oxc read scripts before and after.
 - `images.mjs` compares images of 28 kinds with what sharp makes, and then tries broken ones.
@@ -284,11 +333,10 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 
 ## What it lacks
 
-Planned:
+Not yet:
 
-- **Frontmatter** with nested values. Today it is `name: value` lines, and simple lists, which become `a, b`; others are an error.
-- **Subgraphs** in flowcharts. Today such a diagram stays code.
-- **Code colours** by the parts of a file in Vue, Svelte and HTML: script, style, and template. Today colours go by words, for some twenty languages.
+- **Feeds** (RSS), and a page for each tag.
+- **Links to a heading** that is not there, `page.md#no-such-one`, are not reported. Links to pages are.
 
 Not planned, and why:
 
@@ -309,10 +357,12 @@ When somebody needs it: other diagrams than flowcharts, `localesMeta`, and a 404
 | `plan.h` | layouts worked out before the pages |
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
 | `drafts.h` | pages that are not in a build yet |
+| `fields.h` | the first lines of a page |
+| `help.h` | what `--help` tells |
 | `eta.h` | what to write instead of each Eta tag |
 | `pictures.h`, `linked.h`, `images.c` | images: which to make, which of those next to pages to put online, and the JPEG and PNG encoders |
 | `sizes.h` | `srcset` for images in Markdown |
-| `docs.h`, `highlight.h`, `diagram.h` | notes, navigation, table of contents and search; colours for code; flowcharts |
+| `docs.h`, `highlight.h`, `diagram.h` | notes, navigation, table of contents and search; colours for code; flowcharts, `groups.h` with subgraphs |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |
 | `index-*.S`, `nearest-*.S` | the assembly: AVX-512, AVX2, ARM |
 | `html.h`, `base.h` | minifying; strings, files, JSON |
