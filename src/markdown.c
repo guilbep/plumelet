@@ -29,6 +29,7 @@ typedef struct { char *text; size_t size; int last; } Id;
 struct Markdown {
   uint64_t *bits; size_t bits_room;
   Id *ids; size_t ids_count, ids_room; // open addressing; a power of two
+  uint32_t *taken; size_t taken_room;  // the places in it that are
   char *names; size_t names_size, names_room;
   char *raw; size_t raw_size, raw_room;
   char *out;
@@ -171,8 +172,8 @@ static void clear_ids(Markdown *m, size_t text_size) {
   if (need > m->ids_room) {
     free(m->ids);
     m->ids = calloc(m->ids_room = need, sizeof(Id));
-  } else if (m->ids_count) {
-    memset(m->ids, 0, m->ids_room * sizeof(Id));
+  } else {
+    for (size_t i = 0; i < m->ids_count; i++) m->ids[m->taken[i]] = (Id){0};
   }
   m->ids_count = m->names_size = 0;
   if (m->names_room < text_size * 8 + 4096) {
@@ -186,12 +187,16 @@ static void add_id(Markdown *m, Id *at, const char *text, size_t size, int last)
   memcpy(copy, text, size);
   m->names_size += size;
   *at = (Id){copy, size, last};
+  m->taken = grow(m->taken, &m->taken_room, m->ids_count + 1, sizeof(*m->taken));
+  m->taken[m->ids_count] = at - m->ids;
   if (++m->ids_count * 2 < m->ids_room) return;
   Id *old = m->ids;
   size_t room = m->ids_room;
   m->ids = calloc(m->ids_room = room * 2, sizeof(Id));
-  for (size_t i = 0; i < room; i++) {
-    if (old[i].text) *find_id(m, old[i].text, old[i].size) = old[i];
+  for (size_t i = 0, n = 0; i < room; i++) {
+    if (!old[i].text) continue;
+    Id *to = find_id(m, old[i].text, old[i].size);
+    *to = old[i], m->taken[n++] = to - m->ids;
   }
   free(old);
 }

@@ -1,30 +1,33 @@
 // plumelet.c: builds a site with the folders of vite-ssr-i18n-basic, natively.
 //
-//   site [folder] [--all]
-//   site dev [folder] [--port 5173]    serves it, and builds at each change
+//   plumelet [folder] [--all]
+//   plumelet dev [folder] [--port 5173]    serves it, and builds at each change
 //
-// Pages are .md, or .html templates. A page is left alone when it is newer than
-// its source and than everything shared; --all makes them all.
+// Pages are .md, or .html templates. A page is left alone when neither its source
+// nor anything shared changed since; --all makes them all.
 #include "base.h"
 #include "html.h"
 #include "markdown.h"
 #include "template.h"
 #include <pthread.h>
 #include <time.h>
-
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #define LOCALES 16
 #define VERSION "0.1.0"
 #define THREADS 64
 
 typedef struct {
-  Str key, file[LOCALES], path[LOCALES], title[LOCALES], priority; // `file`: that language's own, or the default
-  int hidden, markdown;
-  char lists[LOCALES]; // whether it lists other pages
+  Str key, priority;
+  Str *file, *path, *title;    // by language; `file`: its own, or the one for all
+  char *markdown, *own, *lists; // also; `own`: that file is for it alone; `lists`: it has a list of other pages
+  int hidden, general;         // `general`: there is a file for all languages
 } Page;
 typedef struct { Str name, value; } Field;
 typedef struct { Field *items; size_t count, room; } Fields;
-typedef struct { Str title, path, key; Fields data; } Item; // of a menu, or a list of pages
+typedef struct { Str title, path, key, date; Fields data; } Item; // of a menu, or a list of pages
 
 static Str site_url, default_layout, locales[LOCALES], bases[LOCALES];
 static int locale_count, default_locale, rewrite_links = 1;
@@ -33,9 +36,14 @@ static Page *pages;
 static size_t page_count, page_room;
 static int *page_index; // by key: open addressing, 0 is empty, else its place + 1
 static size_t index_room;
-static int64_t shared_time; // of the newest file that any page may use
-static int64_t newest_page;
-static int make_all;
+// What changed since the last build: see compare_with_last(). The stamps are of
+// the files that any page may use, or any page of a language.
+static uint64_t shared_stamp, language_stamp[LOCALES], asset_stamp;
+static int64_t shared_time, language_time[LOCALES], asset_time, newest_page; // of the newest of them
+static Str *outputs; // of each page, by language
+static uint64_t *stamps, *stamps_before; // the same, of its source
+static int make_all, remake, remake_language[LOCALES], listed_changed, state_changed;
+static List public_files; static uint64_t *public_stamps, *public_before;
 static List asset_names, asset_texts, asset_paths;
 
 static Str asset_text(size_t i) { // pictures are only read when a page wants one inside
@@ -45,6 +53,33 @@ static Str asset_text(size_t i) { // pictures are only read when a page wants on
     asset_texts.items[i] = b.p ? as_str(b) : S("");
   }
   return asset_texts.items[i];
+}
+
+// ---- On all processors
+
+static int processors(void) {
+#ifdef __TINYC__
+  return 1;
+#endif
+  long n = sysconf(_SC_NPROCESSORS_ONLN);
+  return n < 1 ? 1 : n > THREADS ? THREADS : (int)n;
+}
+typedef struct { void (*each)(void *, size_t); void *with; size_t count, next; } Work;
+static void *do_work(void *arg) {
+  Work *work = arg;
+  for (size_t at; (at = __atomic_fetch_add(&work->next, 32, __ATOMIC_RELAXED)) < work->count;) {
+    for (size_t i = at; i < at + 32 && i < work->count; i++) work->each(work->with, i);
+  }
+  return NULL;
+}
+static void in_parallel(size_t count, void (*each)(void *, size_t), void *with) {
+  Work work = {each, with, count, 0};
+  pthread_t ids[THREADS];
+  int threads = processors();
+  if ((size_t)threads > count / 128 + 1) threads = count / 128 + 1;
+  for (int i = 1; i < threads; i++) if (pthread_create(&ids[i], NULL, do_work, &work)) fail("cannot start a thread");
+  do_work(&work);
+  for (int i = 1; i < threads; i++) pthread_join(ids[i], NULL);
 }
 
 // ---- Pages
@@ -64,6 +99,13 @@ static Page *find_page(Str key) {
   int at = page_index[place_of(key)];
   return at ? &pages[at - 1] : NULL;
 }
+static Page new_page(Str key) {
+  size_t n = locale_count;
+  Str *texts = alloc(3 * n * sizeof(Str) + 3 * n);
+  char *flags = (char *)(texts + 3 * n);
+  return (Page){.key = key, .hidden = 1, .file = texts, .path = texts + n, .title = texts + 2 * n,
+                .markdown = flags, .own = flags + n, .lists = flags + 2 * n};
+}
 static Page *page_with(Str key) {
   if ((page_count + 1) * 2 > index_room) {
     index_room = index_room ? index_room * 2 : 1024;
@@ -73,7 +115,7 @@ static Page *page_with(Str key) {
   size_t at = place_of(key);
   if (page_index[at]) return &pages[page_index[at] - 1];
   if (page_count == page_room) pages = realloc(pages, (page_room = page_room * 2 + 64) * sizeof(Page));
-  pages[page_count] = (Page){.key = key, .hidden = 1};
+  pages[page_count] = new_page(key);
   page_index[at] = ++page_count;
   return &pages[page_count - 1];
 }
@@ -103,9 +145,13 @@ static void load_pages(Json *config) {
     }
     if (own >= 0) key.n -= locales[own].n + 1;
     Page *page = page_with(key);
-    page->markdown = markdown;
+    if (own < 0 ? page->general : page->own[own]) {
+      fail("src/pages/%.*s: there is a .md and a .html for this page", ARG(files.items[i]));
+    }
+    if (own < 0) page->general = 1;
+    else page->own[own] = 1;
     for (int l = 0; l < locale_count; l++) {
-      if (own == l || (own < 0 && !page->file[l].n)) page->file[l] = files.items[i];
+      if (own == l || (own < 0 && !page->file[l].n)) page->file[l] = files.items[i], page->markdown[l] = markdown;
       if (page->path[l].p) continue;
       if (page->title[l].p) continue; // listed, without a path in this language
       page->path[l] = GLUE(bases[l], S("/"), same(key, S("index")) ? S("") : key);
@@ -185,24 +231,37 @@ typedef struct { Item *items; size_t count; } Items;
 // The newest first by their date, then by name
 static int by_date(const void *a, const void *b) {
   Item *x = (Item *)a, *y = (Item *)b;
-  int order = compare(field(&y->data, S("date")), field(&x->data, S("date")));
+  int order = compare(y->date, x->date);
   return order ? order : compare(x->key, y->key);
 }
-static Items pages_in(Str folder, int l) {
-  Items list = {alloc((page_count + 1) * sizeof(Item)), 0};
+typedef struct { Str folder; int l; Items items; Page **pages; } Listed;
+static void read_item(void *listed, size_t i) {
+  Listed *list = listed;
+  Page *page = list->pages[i];
+  Buf b = {0};
+  read_into(&b, GLUE(S("src/pages/"), page->file[list->l]).p, 1);
+  unix_lines(&b);
+  Item item = {.key = page->key, .path = page->path[list->l]};
+  size_t at = read_fields(as_str(b), &item.data, page->file[list->l]);
+  item.title = title_of(&item.data, from(as_str(b), at), page->key);
+  item.date = field(&item.data, S("date"));
+  list->items.items[i] = item;
+}
+static Items pages_in(Str folder, int l) { // read once, for all that list them
+  static Listed *lists;
+  static size_t list_count;
+  for (size_t i = 0; i < list_count; i++) if (lists[i].l == l && same(lists[i].folder, folder)) return lists[i].items;
+  Listed list = {.folder = folder, .l = l, .pages = alloc((page_count + 1) * sizeof(Page *))};
   Str prefix = text("%.*s/", ARG(folder));
   for (size_t i = 0; i < page_count; i++) {
-    Page *page = &pages[i];
-    if (!page->markdown || !page->file[l].n || !starts(page->key, prefix)) continue;
-    Buf b = {0};
-    read_into(&b, GLUE(S("src/pages/"), page->file[l]).p, 1);
-    Item item = {.key = page->key, .path = page->path[l]};
-    size_t at = read_fields(as_str(b), &item.data, page->file[l]);
-    item.title = title_of(&item.data, from(as_str(b), at), page->key);
-    list.items[list.count++] = item;
+    if (pages[i].markdown[l] && pages[i].file[l].n && starts(pages[i].key, prefix)) list.pages[list.items.count++] = &pages[i];
   }
-  qsort(list.items, list.count, sizeof(Item), by_date);
-  return list;
+  list.items.items = alloc((list.items.count + 1) * sizeof(Item));
+  in_parallel(list.items.count, read_item, &list);
+  qsort(list.items.items, list.items.count, sizeof(Item), by_date);
+  lists = realloc(lists, (list_count + 1) * sizeof(*lists));
+  lists[list_count++] = list;
+  return list.items;
 }
 
 // ---- Working out templates for a language
@@ -543,6 +602,7 @@ typedef struct {
   List links; // to check: the path, the link as written, the page that has it
   Fields fields;
   Markdown *markdown;
+  Worked *layout[LOCALES]; // the last one
   int made, same, planned, makes_extras;
 } Worker;
 typedef struct { Page *page; int l; Str title, body; Fields *fields; } Now;
@@ -648,7 +708,8 @@ static void put_link(Buf *out, Str link, Page *page, int l, int is_href) {
   if (!final && *link.p == '/') {
     size_t end = 0;
     while (end < link.n && !strchr("?#", link.p[end])) end++;
-    final = modified(text("public%.*s", ARG(decoded((Str){link.p, end}))).p) != 0;
+    Str file = from(decoded((Str){link.p, end}), 1);
+    final = public_files.count && bsearch(&file, public_files.items, public_files.count, sizeof(Str), by_text) != NULL;
   }
   if (final) { add(out, link); return; }
   size_t end = 0;
@@ -753,22 +814,25 @@ static void make_page(Worker *w, Page *page) {
     if (!page->file[l].n || !page->path[l].n) continue;
     char input[4096];
     snprintf(input, sizeof(input), "src/pages/%.*s", ARG(page->file[l]));
-    Str output = output_of(page, l);
-    if (!make_all) {
-      int64_t made = modified(output.p);
-      if (made > shared_time && made > modified(input) && !(page->lists[l] && made <= newest_page)) { w->same++; continue; }
-    }
+    size_t at = (page - pages) * locale_count + l;
+    Str output = outputs[at];
+    int64_t newest = language_time[l] > shared_time ? language_time[l] : shared_time;
+    if (page->lists[l] && newest_page > newest) newest = newest_page;
+    stamps[at] = stamp_of(input, &newest);
+    if (!remake && !remake_language[l] && stamps[at] == stamps_before[at] && !(page->lists[l] && listed_changed) &&
+        modified(output.p) > newest) { w->same++; continue; } // at the same instant: it may be older
     if (!w->made) drop_state();
     w->made++;
     Now now = {.page = page, .l = l, .fields = &w->fields};
     Program *program, own = {0};
     Plan *plan = NULL;
-    if (page->markdown) {
+    if (page->markdown[l]) {
       // Languages mostly share the text: it is parsed once
       if (!same(read, page->file[l])) {
         read = page->file[l];
         w->source.n = 0;
         if (!read_into(&w->source, input, MD_SLACK)) fail("%s is gone", input);
+        unix_lines(&w->source);
         source = as_str(w->source);
         source = from(source, read_fields(source, &w->fields, read));
         if (source.n && source.p[source.n - 1] != '\n') ((char *)source.p)[source.n++] = '\n';
@@ -776,7 +840,9 @@ static void make_page(Worker *w, Page *page) {
       }
       now.title = title_of(&w->fields, source, page->key);
       Str layout = field(&w->fields, S("layout"));
-      Worked *worked = layout_for(layout.n ? layout : default_layout, l);
+      if (!layout.n) layout = default_layout;
+      Worked *worked = w->layout[l];
+      if (!worked || !same(worked->name, layout)) worked = w->layout[l] = layout_for(layout, l);
       program = &worked->program;
       plan = worked->plan;
       page->lists[l] = worked->lists_pages;
@@ -800,7 +866,7 @@ static void make_page(Worker *w, Page *page) {
 #else
     if (!ready) {
 #endif
-      if (page->markdown) now.body = plain_html(w, source);
+      if (page->markdown[l]) now.body = plain_html(w, source);
       w->html.n = 0;
       run(program, &now, &w->html);
       if (rewrite_links) rewrite(w, page, l);
@@ -834,13 +900,23 @@ static void *work(void *arg) {
 
 // ---- The site
 
-static void shared(const char *path) {
-  int64_t time = modified(path);
-  if (time > shared_time) shared_time = time;
+static void mix(uint64_t *all, uint64_t stamp) { *all = (*all ^ stamp) * 1099511628211u; *all ^= *all >> 29; }
+
+static void shared(const char *path) { // with its name: another may take its place
+  mix(&shared_stamp, hash(str(path)) ^ stamp_of(path, &shared_time));
 }
 static void shared_folder(const char *folder) {
   List list = files_in(folder);
   for (size_t i = 0; i < list.count; i++) shared(text("%s/%.*s", folder, ARG(list.items[i])).p);
+}
+static uint64_t shared_program_stamp;
+static void shared_program(void) { // another one may make other pages
+  char path[4096] = "/proc/self/exe";
+#ifdef __APPLE__
+  _NSGetExecutablePath(path, &(uint32_t){sizeof(path)});
+#endif
+  shared(path);
+  shared_program_stamp = stamp_of(path, &asset_time);
 }
 
 #include "extras.h"
@@ -849,15 +925,40 @@ static void shared_folder(const char *folder) {
 
 static void drop_state(void) { unlink(STATE); }
 
+// Without reading it into memory, when the system can: videos are large
+static void copy_file(const char *source, const char *copy) {
+  int in = open(source, O_RDONLY);
+  struct stat s;
+  if (in < 0 || fstat(in, &s)) fail("%s: %s", source, strerror(errno));
+  int out = open(copy, O_WRONLY | O_CREAT, 0666);
+  if (out < 0 && errno == ENOENT) make_folder_of(copy), out = open(copy, O_WRONLY | O_CREAT, 0666);
+  if (out < 0) fail("%s: %s", copy, strerror(errno));
+  off_t size = 0;
+#if defined(__linux__) && !defined(__TINYC__)
+  for (ssize_t n; (n = copy_file_range(in, NULL, out, NULL, 1 << 30, 0)) > 0;) size += n;
+#endif
+  static PER_THREAD char buffer[1 << 16]; // the rest, or all of it where it cannot
+  for (ssize_t n; (n = read(in, buffer, sizeof(buffer)));) {
+    if (n < 0) fail("%s: %s", source, strerror(errno));
+    for (ssize_t at = 0, some; at < n; at += some, size += some) {
+      if ((some = write(out, buffer + at, n - at)) < 0) fail("%s: %s", copy, strerror(errno));
+    }
+  }
+  if (!fstat(out, &s) && s.st_size > size && ftruncate(out, size)) fail("%s: %s", copy, strerror(errno));
+  close(in), close(out);
+}
+
 static void copy_public(void) {
-  List list = sorted_files("public", 1);
-  for (size_t i = 0; i < list.count; i++) {
-    if (memmem(list.items[i].p, list.items[i].n, "site.webmanifest", 16) && wanted("webManifest", 1)) continue;
-    const char *source = text("public/%.*s", ARG(list.items[i])).p, *copy = text("dist/%.*s", ARG(list.items[i])).p;
-    if (!make_all && modified(copy) >= modified(source)) continue;
-    Buf b = {0};
-    read_into(&b, source, 0);
-    write_file(copy, as_str(b));
+  int own_manifest = wanted("webManifest", 1);
+  for (size_t i = 0; i < public_files.count; i++) {
+    Str name = public_files.items[i];
+    if (memmem(name.p, name.n, "site.webmanifest", 16) && own_manifest) continue;
+    const char *source = text("public/%.*s", ARG(name)).p, *copy = text("dist/%.*s", ARG(name)).p;
+    int64_t newest = 0;
+    public_stamps[i] = stamp_of(source, &newest);
+    if (!make_all && public_stamps[i] == public_before[i] && modified(copy) >= newest) continue;
+    copy_file(source, copy);
+    state_changed = 1;
   }
 }
 
@@ -888,6 +989,7 @@ static void copy_assets(const char *folder, const char *to) {
 static void add_css(Buf *out, List *seen, Str path) {
   for (size_t i = 0; i < seen->count; i++) if (same(seen->items[i], path)) return;
   push(seen, path);
+  if (!starts(path, S("src/assets/"))) asset_stamp = 0; // who knows when that changes
   Buf b = {0}, own = {0};
   if (!read_into(&b, zero_ended(path), 0)) return;
   Str css = as_str(b), folder = path;
@@ -937,6 +1039,75 @@ static void make_css(void) {
 }
 
 
+// Stylesheets, scripts and Markdown are only read when one of them changed: ASSETS
+// has their stamp, and then a line for each, with its name and its path. An
+// empty line comes between those before the images and those after them.
+#define ASSETS ".plumelet/assets"
+
+static Str old_assets, known_assets; // known: what is still right in it
+
+static void find_assets(void) {
+  Buf old = {0};
+  read_into(&old, ASSETS, 0);
+  Str rest = old_assets = as_str(old);
+  if (!rest.n || !asset_stamp || make_all || modified(ASSETS) <= asset_time) return;
+  Str first = next_line(&rest);
+  known_assets = rest;
+  int right = take_stamp(&first) == asset_stamp;
+  while (right && rest.n) {
+    Str line = next_line(&rest);
+    const char *tab = memchr(line.p, '\t', line.n);
+    right = !line.n || (tab && modified(text("dist%.*s", ARG(from(line, tab + 1 - line.p))).p));
+  }
+  if (!right) known_assets = (Str){0};
+}
+static void add_known(void) { // up to the empty line
+  while (known_assets.n) {
+    Str line = next_line(&known_assets);
+    if (!line.n) return;
+    size_t tab = (const char *)memchr(line.p, '\t', line.n) - line.p;
+    push(&asset_names, (Str){line.p, tab}), push(&asset_texts, (Str){NULL, 0}), push(&asset_paths, from(line, tab + 1));
+  }
+}
+static void keep_assets(size_t images, size_t after) { // where those start, and what follows them
+  Buf now = {0};
+  List paths = {0};
+  add_stamp(&now, '=', asset_stamp), add_char(&now, '\n');
+  for (size_t i = 0; i < asset_names.count; i++) {
+    if (i == after) add_char(&now, '\n');
+    if (i >= images && i < after) continue;
+    add(&now, asset_names.items[i]), add_char(&now, '\t'), add(&now, asset_paths.items[i]), add_char(&now, '\n');
+    push(&paths, asset_paths.items[i]);
+  }
+  if (paths.count) qsort(paths.items, paths.count, sizeof(Str), by_text);
+  for (Str rest = old_assets; rest.n;) { // what no file is made into any more
+    Str line = next_line(&rest);
+    const char *tab = memchr(line.p, '\t', line.n);
+    Str path = tab ? from(line, tab + 1 - line.p) : S("");
+    if (!starts(path, S("/assets/")) || memmem(path.p, path.n, "..", 2)) continue;
+    if (!paths.count || !bsearch(&path, paths.items, paths.count, sizeof(Str), by_text)) unlink(text("dist%.*s", ARG(path)).p);
+  }
+  if (old_assets.n < 18 || !same(from(as_str(now), 18), from(old_assets, 18))) remake = state_changed = 1; // pages have the paths
+  write_file(ASSETS, as_str(now));
+}
+
+static void make_assets(void) {
+  for (List list = files_in("src/assets"); list.count; list.count--) {
+    Str name = list.items[list.count - 1];
+    if (!starts(name, S("images/")) || ends(name, S(".css"))) mix(&asset_stamp, hash(name) ^ stamp_of(GLUE(S("src/assets/"), name).p, &asset_time));
+  }
+  mix(&asset_stamp, shared_program_stamp);
+  find_assets();
+  int known = known_assets.p != NULL;
+  if (known) add_known();
+  else make_css(), copy_assets("js", "js");
+  size_t images = asset_names.count;
+  make_images(processors());
+  size_t after = asset_names.count;
+  if (known) add_known();
+  else copy_assets("markdown", "markdown"), keep_assets(images, after);
+}
+
 static void write_manifest(void) {
   Buf b = {0};
   add(&b, S("{"));
@@ -954,6 +1125,9 @@ static int build(void) { // returns what the program does
   struct timespec start, stop;
   clock_gettime(CLOCK_MONOTONIC, &start);
   md_start();
+  shared_stamp = hash(S(VERSION));
+  shared("routes.config.json");
+  shared("site.json");
   Json *config = read_json("routes.config.json"), *site = settings = read_json("site.json");
   if (!config) fail("there is no routes.config.json here: `plumelet new my-site` makes a site to start from");
   site_url = text_for(get(site, S("siteUrl")), S(""));
@@ -965,16 +1139,18 @@ static int build(void) { // returns what the program does
     if (locale_count == LOCALES) fail("no more than %d languages", LOCALES);
     locales[locale_count] = b->key;
     bases[locale_count] = b->text;
-    data[locale_count++] = read_json(text("src/data/%.*s.json", ARG(b->key)).p);
+    const char *file = text("src/data/%.*s.json", ARG(b->key)).p;
+    language_stamp[locale_count] = stamp_of(file, &language_time[locale_count]); // before it is read
+    data[locale_count++] = read_json(file);
   }
   if (!locale_count) fail("routes.config.json has no basePath");
   Str first = text_for(get(site, S("defaultLocale")), S(""));
   for (int l = 0; l < locale_count; l++) if (same(locales[l], first)) default_locale = l;
 
-  shared("routes.config.json");
-  shared("site.json");
-  shared("/proc/self/exe");
-  shared_folder("src/data");
+  // The texts of the default language stand in for those that others lack
+  mix(&shared_stamp, language_stamp[default_locale]);
+  if (language_time[default_locale] > shared_time) shared_time = language_time[default_locale];
+  shared_program();
   shared_folder("src/layouts");
   shared_folder("src/partials");
   shared_folder("src/assets");
@@ -982,17 +1158,10 @@ static int build(void) { // returns what the program does
   index_paths();
   compare_with_last();
   copy_public();
-  make_css();
-  copy_assets("js", "js");
-  long cores = sysconf(_SC_NPROCESSORS_ONLN);
-#ifdef __TINYC__
-  cores = 1;
-#endif
-  make_images(cores < 1 ? 1 : cores > THREADS ? THREADS : (int)cores);
-  copy_assets("markdown", "markdown");
+  make_assets();
   write_manifest();
 
-  int threads = cores < 1 ? 1 : cores > THREADS ? THREADS : (int)cores;
+  int threads = processors();
   if ((size_t)threads > page_count / 16 + 1) threads = page_count / 16 + 1;
   static Worker workers[THREADS];
   pthread_t ids[THREADS];
@@ -1006,8 +1175,8 @@ static int build(void) { // returns what the program does
     unchanged += workers[i].same;
   }
   int problems = report(workers, threads);
-  if (problems) drop_state(); // the next build reports them again
-  else if (made || make_all) write_file(STATE, page_list());
+  if (problems) shared_stamp = 0; // the next build makes all pages, and reports them again
+  if (made || state_changed || problems) write_file(STATE, page_list());
   clock_gettime(CLOCK_MONOTONIC, &stop);
   printf("%d pages made, %d unchanged, in %.1f ms\n", made, unchanged,
          (stop.tv_sec - start.tv_sec) * 1e3 + (stop.tv_nsec - start.tv_nsec) / 1e6);

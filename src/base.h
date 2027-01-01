@@ -127,16 +127,21 @@ static Str as_str(Buf b) { return (Str){b.p, b.n}; }
 
 // Text of a page or attribute: what Eta escapes, the same way
 static void add_escaped(Buf *b, Str s) {
+  size_t from = 0;
   for (size_t i = 0; i < s.n; i++) {
+    Str as;
     switch (s.p[i]) {
-      case '&': add(b, S("&amp;")); break;
-      case '<': add(b, S("&lt;")); break;
-      case '>': add(b, S("&gt;")); break;
-      case '"': add(b, S("&quot;")); break;
-      case '\'': add(b, S("&#39;")); break;
-      default: add_char(b, s.p[i]);
+      case '&': as = S("&amp;"); break;
+      case '<': as = S("&lt;"); break;
+      case '>': as = S("&gt;"); break;
+      case '"': as = S("&quot;"); break;
+      case '\'': as = S("&#39;"); break;
+      default: continue;
     }
+    add(b, (Str){s.p + from, i - from}), add(b, as);
+    from = i + 1;
   }
+  add(b, (Str){s.p + from, s.n - from});
 }
 
 #ifdef __APPLE__ // what it lacks
@@ -158,6 +163,18 @@ static int64_t modified(const char *path) { // in nanoseconds; 0: there is none
   return s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec;
 }
 
+// A number for its size and date, which is another one once it changed. Newer is
+// not enough to ask for: a file that is moved here keeps its old date.
+static uint64_t stamp_of(const char *path, int64_t *newest) {
+  struct stat s;
+  if (stat(path, &s) || !S_ISREG(s.st_mode)) return 0;
+  int64_t time = s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec;
+  if (time > *newest) *newest = time;
+  uint64_t h = ((uint64_t)time ^ (uint64_t)s.st_size * 0x9E3779B97F4A7C15u) * 0xBF58476D1CE4E5B9u;
+  h ^= h >> 31;
+  return h + !h;
+}
+
 // Appends the file, and leaves `slack` zero bytes after it. 0: there is none.
 static int read_into(Buf *b, const char *path, size_t slack) {
   int f = open(path, O_RDONLY);
@@ -174,6 +191,15 @@ static int read_into(Buf *b, const char *path, size_t slack) {
   close(f);
   if (slack) memset(b->p + b->n, 0, slack);
   return 1;
+}
+
+// Lines that end as on Windows, as the others. The slack stays.
+static void unix_lines(Buf *b) {
+  if (!b->n || !memchr(b->p, '\r', b->n)) return;
+  size_t n = 0;
+  for (size_t i = 0; i < b->n; i++) if (b->p[i] != '\r' || i + 1 == b->n || b->p[i + 1] != '\n') b->p[n++] = b->p[i];
+  memset(b->p + n, 0, b->n - n);
+  b->n = n;
 }
 
 static void make_folder_of(const char *path) {
@@ -235,10 +261,44 @@ static void find_files(List *list, const char *root, Str folder, int hidden) {
   closedir(d);
 }
 static int by_text(const void *a, const void *b) { return compare(*(const Str *)a, *(const Str *)b); }
+
+// The same order as with qsort() and by_text(), in a quarter of the time: most
+// are told apart by 8 bytes, those after what all begin with
+typedef struct { uint64_t key; Str s; } Keyed;
+static void sort_texts(List *list) {
+  size_t n = list->count, shared = n ? list->items[0].n : 0;
+  if (n < 2) return;
+  for (size_t i = 1; i < n; i++) {
+    size_t k = 0, most = list->items[i].n < shared ? list->items[i].n : shared;
+    while (k < most && list->items[i].p[k] == list->items[0].p[k]) k++;
+    shared = k;
+  }
+  Keyed *both = malloc(2 * n * sizeof(Keyed)), *a = both, *b = both + n;
+  if (!both) fail("out of memory");
+  for (size_t i = 0; i < n; i++) {
+    Str s = list->items[i];
+    uint64_t key = 0;
+    for (size_t k = 0; k < 8; k++) key = key << 8 | (shared + k < s.n ? (unsigned char)s.p[shared + k] : 0);
+    a[i] = (Keyed){key, s};
+  }
+  for (size_t width = 1; width < n; width *= 2) { // pieces that are in order become pieces twice as long
+    for (size_t start = 0; start < n; start += 2 * width) {
+      size_t x = start, x_end = start + width < n ? start + width : n, y = x_end, y_end = start + 2 * width < n ? start + 2 * width : n;
+      for (size_t to = start; to < y_end; to++) {
+        int first = y == y_end || (x < x_end && (a[x].key != a[y].key ? a[x].key < a[y].key : compare(a[x].s, a[y].s) <= 0));
+        b[to] = first ? a[x++] : a[y++];
+      }
+    }
+    Keyed *swap = a;
+    a = b, b = swap;
+  }
+  for (size_t i = 0; i < n; i++) list->items[i] = a[i].s;
+  free(both);
+}
 static List sorted_files(const char *root, int hidden) {
   List list = {0};
   find_files(&list, root, S(""), hidden);
-  if (list.count) qsort(list.items, list.count, sizeof(Str), by_text);
+  sort_texts(&list);
   return list;
 }
 static List files_in(const char *root) { return sorted_files(root, 0); }

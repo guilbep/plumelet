@@ -37,7 +37,7 @@ typedef struct {
 } Value;
 
 typedef struct { enum { O_TEXT, O_PUT, O_RAW, O_UNLESS, O_JUMP } type; Value a, b; int differs; size_t to; } Op;
-typedef struct { Op *ops; size_t count, room; } Program;
+typedef struct { Op *ops; size_t count, room; Buf text; } Program; // `text`: of the last step, when it was added to
 
 typedef struct Var { Str name; Value value; struct Var *up; } Var;
 
@@ -124,10 +124,9 @@ static void add_text(Program *program, Str s, size_t *barrier) {
   if (!s.n) return;
   Op *last = program->count > *barrier ? &program->ops[program->count - 1] : NULL;
   if (last && last->type == O_TEXT) {
-    Buf b = {0};
-    add(&b, last->a.text);
-    add(&b, s);
-    last->a.text = as_str(b);
+    if (last->a.text.p != program->text.p) program->text = (Buf){0}, add(&program->text, last->a.text);
+    add(&program->text, s);
+    last->a.text = as_str(program->text);
   } else {
     add_op(program, (Op){.type = O_TEXT, .a = {.text = s}});
   }
