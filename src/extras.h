@@ -294,6 +294,17 @@ static int goes_past(Str *line, Str s) {
   return 1;
 }
 
+// With its folders, when nothing else is in them: servers answer otherwise for those
+static void remove_output(Str path) {
+  char *file = (char *)text("%.*s", ARG(path)).p;
+  if (unlink(file)) return;
+  printf("removed %.*s\n", ARG(path));
+  for (char *slash; (slash = strrchr(file, '/')) && slash > file + 4;) { // dist/ stays
+    *slash = 0;
+    if (rmdir(file)) return;
+  }
+}
+
 static void make_extras(void) {
   char today[16];
   time_t now = time(NULL);
@@ -321,7 +332,7 @@ static void make_extras(void) {
     for (size_t i = 0; i < extras.count && !is_kept; i++) is_kept = same(extras.items[i], line);
     for (size_t i = 0; i < page_count * locale_count && !is_kept; i++) is_kept = same(outputs[i], line);
     for (size_t i = 0; i < public_files.count && !is_kept; i++) is_kept = same(from(line, 5), public_files.items[i]);
-    if (!is_kept && !unlink(zero_ended(line))) printf("removed %.*s\n", ARG(line));
+    if (!is_kept) remove_output(line);
   }
   Buf list = {0};
   add_stamp(&list, '=', stamp), add_char(&list, '\n');
@@ -401,7 +412,7 @@ static void compare_with_last(void) {
       // Only what is inside, whatever the file says
       if (!starts(path, S("dist/")) || memmem(path.p, path.n, "..", 2)) continue;
       if (names.count && bsearch(&path, names.items, names.count, sizeof(Str), by_text)) continue;
-      if (!unlink(zero_ended(path))) printf("removed %.*s\n", ARG(path));
+      remove_output(path);
     }
     write_file(UNFINISHED, now), unlink(STATE); // until this build is done
     return;
