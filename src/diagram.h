@@ -933,7 +933,7 @@ static int draw_diagram(Buf *out, Str code) {
   add(out, S("<div class=\"diagram\" style=\"overflow-x:auto\"><svg viewBox=\"0 0 ")), put_number(out, pen.width), add_char(out, ' '), put_number(out, pen.height), add_char(out, '"');
   put_numbers(out, (const char *[]){"width", "height"}, (int[]){pen.width, pen.height}, 2);
   // On a narrow screen it gets smaller, but not too small to read
-  add(out, S(" style=\"max-width:100%;height:auto;min-width:")), put_number(out, pen.width / (10 * PX) * 7 * PX), add(out, S("px\" role=\"img\" aria-label=\""));
+  add(out, S(" style=\"max-width:100%;height:auto;min-width:")), put_number(out, pen.width / (10 * PX) * 6 * PX), add(out, S("px\" role=\"img\" aria-label=\""));
   int first = 1;
   for (int i = 0; i < d->link_count; i++) {
     Link *link = &d->links[i];
