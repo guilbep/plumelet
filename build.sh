@@ -7,6 +7,9 @@
 #   build.sh check   with AddressSanitizer and UndefinedBehaviorSanitizer, and
 #                    pages made both ways: `plumelet-check` and the programs of
 #                    the tests: `fuzz`, `minify-check`, `shrink`
+#   build.sh package linux-x64
+#                    the optimized one with its licences, to download:
+#                    `plumelet-linux-x64.tar.gz`
 set -e
 cd "$(dirname "$0")"
 mkdir -p build
@@ -49,11 +52,23 @@ libraries() { # name, flags…
 } > build/starter.h
 
 case "${1:-release}" in
-  release)
+  release | package)
+    [ "$1" != package ] || export MACOSX_DEPLOYMENT_TARGET=12.0
     libraries libraries -O2
     ${CC:-cc} -O3 $same $static $CFLAGS src/plumelet.c src/images.c $markdown src/*.S build/libraries.a -lpthread -lm -o build/plumelet
     ${CC:-cc} -O3 $CFLAGS -Isrc test/bench.c $markdown src/*.S -o build/bench
     ${CC:-cc} -O3 $same $CFLAGS -Isrc src/images.c test/nearest.c src/nearest-*.S build/libraries.a -lpthread -lm -o build/nearest
+    if [ "$1" = package ]; then
+      [ "$(uname)" != Linux ] || strip build/plumelet
+      {
+        cat LICENSE
+        for file in vendor/md4c/LICENSE.md vendor/libwebp/COPYING vendor/libwebp/PATENTS vendor/libdeflate/COPYING; do
+          printf '\n\n==== %s\n\n' "$file"
+          cat "$file"
+        done
+      } > build/LICENSES
+      tar czf "build/plumelet-${2:?its name}.tar.gz" -C build plumelet LICENSES
+    fi
     ;;
   dev) ${TCC:-tcc} -DNO_ASSEMBLY -DNO_IMAGES src/plumelet.c $markdown -lpthread -o build/plumelet-dev ;;
   check)
@@ -70,5 +85,5 @@ case "${1:-release}" in
     ${CC:-cc} $flags test/minify-check.c -o build/minify-check
     ${CC:-cc} $flags src/images.c test/shrink.c src/nearest-*.S build/libraries-check.a -lpthread -lm -o build/shrink
     ;;
-  *) echo "usage: build.sh [release|dev|check]" >&2; exit 2 ;;
+  *) echo "usage: build.sh [release|dev|check|package <name>]" >&2; exit 2 ;;
 esac
