@@ -1,7 +1,7 @@
 #!/bin/sh
 # build.sh: compiles Plumelet to build/.
 #
-#   build.sh         optimized: `plumelet`, and `bench`
+#   build.sh         optimized: `plumelet`, `bench` and `nearest`
 #   build.sh dev     with tcc, in some 30 ms, without the assembly and without
 #                    making images smaller: `plumelet-dev`
 #   build.sh check   with AddressSanitizer and UndefinedBehaviorSanitizer, and
@@ -11,6 +11,8 @@ set -e
 cd "$(dirname "$0")"
 mkdir -p build
 markdown="src/markdown.c vendor/md4c/md4c.c vendor/md4c/md4c-html.c vendor/md4c/entity.c"
+# The same sums on each machine: without this, ARM rounds them otherwise
+same="-ffp-contract=off"
 # Starts 0.5 ms sooner (macOS has no static programs)
 static=$([ "$(uname)" = Linux ] && echo -static || true)
 
@@ -49,18 +51,21 @@ libraries() { # name, flags…
 case "${1:-release}" in
   release)
     libraries libraries -O2
-    ${CC:-cc} -O3 $static $CFLAGS src/plumelet.c src/images.c $markdown src/*.S build/libraries.a -lpthread -lm -o build/plumelet
+    ${CC:-cc} -O3 $same $static $CFLAGS src/plumelet.c src/images.c $markdown src/*.S build/libraries.a -lpthread -lm -o build/plumelet
     ${CC:-cc} -O3 $CFLAGS -Isrc test/bench.c $markdown src/*.S -o build/bench
+    ${CC:-cc} -O3 $same $CFLAGS -Isrc src/images.c test/nearest.c src/nearest-*.S build/libraries.a -lpthread -lm -o build/nearest
     ;;
   dev) ${TCC:-tcc} -DNO_ASSEMBLY -DNO_IMAGES src/plumelet.c $markdown -lpthread -o build/plumelet-dev ;;
   check)
     flags="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
-    libraries libraries-check $flags
-    flags="$flags -Isrc"
+    # gcc for ARM makes libwebp 50 times slower when it checks the stack too
+    stack=$([ "$(uname)" = Linux ] && case "$(${CC:-cc} -dumpmachine)" in aarch64*) echo --param asan-stack=0 ;; esac || true)
+    libraries libraries-check $flags $stack
+    flags="$flags $same -Isrc"
     ${CC:-cc} $flags -DCHECK_PLANS src/plumelet.c src/images.c $markdown src/*.S build/libraries-check.a -lpthread -lm -o build/plumelet-check
     ${CC:-cc} $flags test/fuzz.c $markdown src/*.S -o build/fuzz
     ${CC:-cc} $flags test/minify-check.c -o build/minify-check
-    ${CC:-cc} $flags src/images.c test/shrink.c build/libraries-check.a -lpthread -lm -o build/shrink
+    ${CC:-cc} $flags src/images.c test/shrink.c src/nearest-*.S build/libraries-check.a -lpthread -lm -o build/shrink
     ;;
   *) echo "usage: build.sh [release|dev|check]" >&2; exit 2 ;;
 esac

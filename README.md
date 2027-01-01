@@ -63,6 +63,8 @@ On 29 test photos, next to sharp as the plugin uses it:
 | PNG | 1,816 KB | 1,746 KB |
 | WebP | 655 KB | 657 KB |
 
+Each pixel of a PNG looks for the nearest of up to 256 colours: that search is in assembly (`nearest-*.S`), 6 to 8 times faster than C on Intel. Each machine makes the same files, to the byte.
+
 The quality is the same for JPEG and WebP. PNG keeps a little more of it. Photos are turned upright, and lose their place, camera and preview. Colour profiles other than sRGB stay. An animated PNG, or a JPEG for print, is copied as it is.
 
 ## Templates
@@ -114,7 +116,7 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
 | `pictures.h`, `images.c` | images: which to make, and the JPEG and PNG encoders |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |
-| `index-*.S` | the assembly: AVX-512, AVX2, ARM |
+| `index-*.S`, `nearest-*.S` | the assembly: AVX-512, AVX2, ARM |
 | `html.h`, `base.h` | minifying; strings, files, JSON |
 
 In `vendor/` is code of others, part of the program:

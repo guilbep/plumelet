@@ -22,7 +22,23 @@
 #define STBI_MAX_DIMENSIONS 32768
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
+#ifdef __ARM_NEON
+// Sums of a broken JPEG may not fit. They wrap around, as with SSE2, where C
+// leaves that undefined for the signed ones of arm_neon.h.
+#include <arm_neon.h>
+#define WRAPPING(f, bits, a, b) vreinterpretq_s##bits##_u##bits(f##_u##bits(vreinterpretq_u##bits##_s##bits(a), vreinterpretq_u##bits##_s##bits(b)))
+#define vaddq_s16(a, b) WRAPPING(vaddq, 16, a, b)
+#define vsubq_s16(a, b) WRAPPING(vsubq, 16, a, b)
+#define vaddq_s32(a, b) WRAPPING(vaddq, 32, a, b)
+#define vsubq_s32(a, b) WRAPPING(vsubq, 32, a, b)
+#define vmlal_s16(sum, a, b) vaddq_s32(sum, vmull_s16(a, b))
+#endif
 #include "../vendor/stb/stb_image.h"
+#undef vaddq_s16
+#undef vsubq_s16
+#undef vaddq_s32
+#undef vsubq_s32
+#undef vmlal_s16
 #pragma GCC diagnostic pop
 
 // What a palette may lose, as a mean of squares for each colour: to have 256
@@ -239,20 +255,118 @@ typedef struct {
   int16_t *blocks;
 } Plane;
 
-// Arai, Agui and Nakajima's transform. It leaves its results scaled, by SCALE.
-static void transform(float *d, int step) {
-  float a0 = d[0] + d[7 * step], a7 = d[0] - d[7 * step], a1 = d[step] + d[6 * step], a6 = d[step] - d[6 * step];
-  float a2 = d[2 * step] + d[5 * step], a5 = d[2 * step] - d[5 * step], a3 = d[3 * step] + d[4 * step], a4 = d[3 * step] - d[4 * step];
-  float b0 = a0 + a3, b3 = a0 - a3, b1 = a1 + a2, b2 = a1 - a2;
-  d[0] = b0 + b1, d[4 * step] = b0 - b1;
-  float z = (b2 + b3) * 0.707106781f;
-  d[2 * step] = b3 + z, d[6 * step] = b3 - z;
+// Eight numbers at once. The compiler makes of it what the processor has.
+typedef float Eight __attribute__((vector_size(32)));
+typedef int32_t EightInts __attribute__((vector_size(32)));
+typedef uint8_t EightBytes __attribute__((vector_size(8)));
+typedef uint8_t Bytes32 __attribute__((vector_size(32)));
+#define ALWAYS_INLINE static inline __attribute__((always_inline))
+
+// Arai, Agui and Nakajima's transform of eight columns. It leaves its results
+// scaled, by SCALE.
+ALWAYS_INLINE void transform(Eight *d) {
+  Eight a0 = d[0] + d[7], a7 = d[0] - d[7], a1 = d[1] + d[6], a6 = d[1] - d[6];
+  Eight a2 = d[2] + d[5], a5 = d[2] - d[5], a3 = d[3] + d[4], a4 = d[3] - d[4];
+  Eight b0 = a0 + a3, b3 = a0 - a3, b1 = a1 + a2, b2 = a1 - a2;
+  d[0] = b0 + b1, d[4] = b0 - b1;
+  Eight z = (b2 + b3) * 0.707106781f;
+  d[2] = b3 + z, d[6] = b3 - z;
   b0 = a4 + a5, b1 = a5 + a6, b2 = a6 + a7;
-  float z5 = (b0 - b2) * 0.382683433f, z2 = 0.541196100f * b0 + z5, z4 = 1.306562965f * b2 + z5, z3 = b1 * 0.707106781f;
-  float c0 = a7 + z3, c1 = a7 - z3;
-  d[5 * step] = c1 + z2, d[3 * step] = c1 - z2, d[step] = c0 + z4, d[7 * step] = c0 - z4;
+  Eight z5 = (b0 - b2) * 0.382683433f, z2 = 0.541196100f * b0 + z5, z4 = 1.306562965f * b2 + z5, z3 = b1 * 0.707106781f;
+  Eight c0 = a7 + z3, c1 = a7 - z3;
+  d[5] = c1 + z2, d[3] = c1 - z2, d[1] = c0 + z4, d[7] = c0 - z4;
+}
+ALWAYS_INLINE void swap_sides(Eight *d) { // rows become columns
+  Eight a[8], b[8];
+  for (int i = 0; i < 4; i++) {
+    a[2 * i] = __builtin_shufflevector(d[i], d[i + 4], 0, 8, 1, 9, 2, 10, 3, 11);
+    a[2 * i + 1] = __builtin_shufflevector(d[i], d[i + 4], 4, 12, 5, 13, 6, 14, 7, 15);
+  }
+  for (int i = 0; i < 4; i++) {
+    b[2 * i] = __builtin_shufflevector(a[i], a[i + 4], 0, 8, 1, 9, 2, 10, 3, 11);
+    b[2 * i + 1] = __builtin_shufflevector(a[i], a[i + 4], 4, 12, 5, 13, 6, 14, 7, 15);
+  }
+  for (int i = 0; i < 4; i++) {
+    d[2 * i] = __builtin_shufflevector(b[i], b[i + 4], 0, 8, 1, 9, 2, 10, 3, 11);
+    d[2 * i + 1] = __builtin_shufflevector(b[i], b[i + 4], 4, 12, 5, 13, 6, 14, 7, 15);
+  }
 }
 static const float SCALE[8] = {1, 1.387039845f, 1.306562965f, 1.175875602f, 1, 0.785694958f, 0.541196100f, 0.275899379f};
+
+// The blocks of plane `c`, ready for choose()
+ALWAYS_INLINE void blocks_of(Plane *p, const uint8_t *pixels, int width, int height, int channels, int c, int shrink, const uint16_t *steps) {
+  static const float TO[3][4] = {{0.299f, 0.587f, 0.114f, -128}, {-0.168736f, -0.331264f, 0.5f, 0}, {0.5f, -0.418688f, -0.081312f, 0}};
+  const float *to = TO[c], share = shrink == 2 ? 0.25f : 1;
+  float factors[64];
+  for (int i = 0; i < 64; i++) factors[i] = 1 / (SCALE[i / 8] * SCALE[i % 8] * 8 * steps[i]);
+  for (size_t b = 0; b < (size_t)p->across * p->down; b++) {
+    int left = (int)(b % p->across) * 8 * shrink, top = (int)(b / p->across) * 8 * shrink, side = 8 * shrink;
+    // Past the edges the last pixel goes on
+    uint8_t copy[16 * 16 * 3];
+    const uint8_t *from = pixels + ((size_t)top * width + left) * channels;
+    size_t stride = (size_t)width * channels;
+    if (left + side > width || top + side > height) {
+      for (int y = 0; y < side; y++) {
+        for (int x = 0; x < side; x++) {
+          int at_x = left + x < width ? left + x : width - 1, at_y = top + y < height ? top + y : height - 1;
+          memcpy(copy + (y * side + x) * channels, pixels + ((size_t)at_y * width + at_x) * channels, channels);
+        }
+      }
+      from = copy, stride = side * channels;
+    }
+    Eight d[8];
+    for (int y = 0; y < 8; y++) {
+      const uint8_t *q = from + y * shrink * stride;
+      EightInts v[3] = {{0}};
+      if (channels == 1) {
+        EightBytes grey;
+        memcpy(&grey, q, 8);
+        v[0] = __builtin_convertvector(grey, EightInts);
+      } else if (shrink == 1) {
+        Bytes32 row = {0};
+        memcpy(&row, q, 24);
+#define EVERY_3RD(k) __builtin_convertvector(__builtin_shufflevector(row, row, k, k + 3, k + 6, k + 9, k + 12, k + 15, k + 18, k + 21), EightInts)
+        v[0] = EVERY_3RD(0), v[1] = EVERY_3RD(1), v[2] = EVERY_3RD(2);
+      } else {
+        for (int i = 0; i < 2; i++) {
+          Bytes32 row = {0}, more = {0};
+          memcpy(&row, q + i * stride, 24), memcpy(&more, q + i * stride + 24, 24);
+#define EVERY_6TH(k) __builtin_convertvector(__builtin_shufflevector(row, more, k, k + 6, k + 12, k + 18, k + 32, k + 38, k + 44, k + 50), EightInts)
+          v[0] += EVERY_6TH(0) + EVERY_6TH(3), v[1] += EVERY_6TH(1) + EVERY_6TH(4), v[2] += EVERY_6TH(2) + EVERY_6TH(5);
+        }
+      }
+      d[y] = __builtin_convertvector(v[0], Eight);
+      if (channels == 1) d[y] -= 128;
+      else d[y] = (d[y] * to[0] + __builtin_convertvector(v[1], Eight) * to[1] + __builtin_convertvector(v[2], Eight) * to[2]) * share + to[3];
+    }
+    transform(d), swap_sides(d), transform(d), swap_sides(d);
+    int32_t whole[64];
+    for (int i = 0; i < 8; i++) {
+      Eight factor;
+      memcpy(&factor, factors + 8 * i, sizeof(factor));
+      d[i] *= factor;
+      Eight near = d[i] + 12582912.0f; // its last bits are then the whole number
+      memcpy(whole + 8 * i, &near, sizeof(near));
+    }
+    const float *scaled = (const float *)d;
+    for (int k = 0; k < 64; k++) {
+      p->wanted[b * 64 + k] = scaled[ZIGZAG[k]];
+      p->blocks[b * 64 + k] = clamp(whole[ZIGZAG[k]] - 0x4b400000, k ? -1023 : -1024, 1023);
+    }
+  }
+}
+#ifdef __x86_64__ // the same, with what not each processor has
+__attribute__((target("avx2"))) static void blocks_avx2(Plane *p, const uint8_t *pixels, int width, int height, int channels, int c, int shrink, const uint16_t *steps) {
+  blocks_of(p, pixels, width, height, channels, c, shrink, steps);
+}
+#endif
+static void make_blocks(Plane *p, const uint8_t *pixels, int width, int height, int channels, int c, int shrink, const uint16_t *steps) {
+#ifdef __x86_64__
+  __builtin_cpu_init();
+  if (__builtin_cpu_supports("avx2") && !getenv("NO_ASSEMBLY")) { blocks_avx2(p, pixels, width, height, channels, c, shrink, steps); return; }
+#endif
+  blocks_of(p, pixels, width, height, channels, c, shrink, steps);
+}
 
 // One scan: part of the frequencies of a plane. Without a writer it counts.
 static void scan_rest(const Plane *plane, int first, int last, Codes *codes, Writer *w) {
@@ -372,28 +486,7 @@ static Bytes write_jpeg(const uint8_t *pixels, int width, int height, int channe
     p->wanted = malloc(blocks * 64 * sizeof(float));
     p->blocks = malloc(blocks * 64 * sizeof(int16_t));
     if (!p->wanted || !p->blocks) { ok = 0; break; }
-    static const float TO[3][4] = {{0.299f, 0.587f, 0.114f, -128}, {-0.168736f, -0.331264f, 0.5f, 0}, {0.5f, -0.418688f, -0.081312f, 0}};
-    for (size_t b = 0; b < blocks; b++) {
-      int left = (int)(b % p->across) * 8, top = (int)(b / p->across) * 8;
-      float d[64];
-      for (int i = 0; i < 64; i++) {
-        float sum = 0;
-        for (int s = 0; s < shrink * shrink; s++) {
-          int x = (left + i % 8) * shrink + s % 2, y = (top + i / 8) * shrink + s / 2;
-          const uint8_t *q = pixels + ((size_t)(y < height ? y : height - 1) * width + (x < width ? x : width - 1)) * channels;
-          sum += channels == 1 ? q[0] - 128.0f : TO[c][0] * q[0] + TO[c][1] * q[1] + TO[c][2] * q[2] + TO[c][3];
-        }
-        d[i] = shrink == 2 ? sum * 0.25f : sum;
-      }
-      for (int i = 0; i < 8; i++) transform(d + i * 8, 1);
-      for (int i = 0; i < 8; i++) transform(d + i, 8);
-      for (int k = 0; k < 64; k++) {
-        int at = ZIGZAG[k];
-        float v = d[at] / (SCALE[at / 8] * SCALE[at % 8] * 8 * steps[at]);
-        p->wanted[b * 64 + k] = v;
-        p->blocks[b * 64 + k] = clamp((int)lrintf(v), k ? -1023 : -1024, 1023);
-      }
-    }
+    make_blocks(p, pixels, width, height, channels, c, shrink, steps);
     // Codes as they would be without the choice, to know what things cost
     memset(codes, 0, sizeof(*codes));
     scan_rest(p, 1, 63, codes, NULL);
@@ -514,24 +607,28 @@ static void filter(const uint8_t *rows, size_t stride, int height, int bytes, ui
 typedef struct { uint8_t c[4]; } Colour;
 typedef struct { Colour list[256]; int count; } Palette;
 
-// Rows of `bits` per value. `palette` is NULL for plain colours.
-static Bytes write_png(const uint8_t *rows, int width, int height, int channels, int bits, const Palette *palette, const Extra *extra) {
+// Rows of `bits` per value. `palette` is NULL for plain colours. Gives up when
+// it is plain that it takes more than `most` bytes (0: any will do).
+static Bytes write_png(const uint8_t *rows, int width, int height, int channels, int bits, const Palette *palette, const Extra *extra, size_t most) {
   size_t stride = ((size_t)width * channels * bits + 7) / 8, size = (stride + 1) * height;
   uint8_t *plain = calloc(1, size), *ways[2] = {0};
   size_t sizes[2] = {0};
   Out out = {0};
   if (plain) {
     for (int y = 0; y < height; y++) memcpy(plain + y * (stride + 1) + 1, rows + y * stride, stride);
-    sizes[0] = packed(plain, size, 9, &ways[0]);
-    if (bits == 8 && !palette) {
+    int is_large = size >= 20000000, has_choice = bits == 8 && !palette;
+    if (is_large || has_choice) sizes[0] = packed(plain, size, 9, &ways[0]);
+    if (has_choice) {
       filter(rows, stride, height, channels, plain);
       sizes[1] = packed(plain, size, 9, &ways[1]);
     }
     int way = sizes[1] && (!sizes[0] || sizes[1] < sizes[0]);
     uint8_t *small = NULL;
+    // The slow packing below saves some 5%
+    if (most && sizes[way] * 0.85 > most) { free(ways[0]), free(ways[1]), free(plain); return (Bytes){0}; }
     if (way == 0) for (int y = 0; y < height; y++) plain[y * (stride + 1)] = 0, memcpy(plain + y * (stride + 1) + 1, rows + y * stride, stride);
-    size_t least = size < 20000000 ? packed(plain, size, 12, &small) : 0;
-    if (!least || least > sizes[way]) free(small), small = ways[way], least = sizes[way], ways[way] = NULL;
+    size_t least = is_large ? 0 : packed(plain, size, 12, &small);
+    if (sizes[way] && (!least || least > sizes[way])) free(small), small = ways[way], least = sizes[way], ways[way] = NULL;
     uint8_t head[13] = {width >> 24, width >> 16, width >> 8, width, height >> 24, height >> 16, height >> 8, height,
                         bits, palette ? 3 : (const uint8_t[]){0, 0, 4, 2, 6}[channels]};
     put(&out, PNG_START, 8);
@@ -629,7 +726,11 @@ static float distance(const float *a, const float *b) {
   for (int k = 0; k < 4; k++) d += (a[k] - b[k]) * (a[k] - b[k]);
   return d;
 }
-static int nearest(float centres[4][256], int count, const float *c, float *loss) {
+// The first of the nearest. In assembly, and this processor can run it: that,
+// with the same result to the last bit.
+typedef int Nearest(const float (*centres)[256], int count, const float *c, float *loss);
+Nearest nearest_c, nearest_avx2, nearest_avx512, nearest_neon;
+int nearest_c(const float (*centres)[256], int count, const float *c, float *loss) {
   float d[256] = {0};
   for (int i = 0; i < count; i++) {
     float r = centres[0][i] - c[0], g = centres[1][i] - c[1], b = centres[2][i] - c[2], a = centres[3][i] - c[3];
@@ -639,6 +740,20 @@ static int nearest(float centres[4][256], int count, const float *c, float *loss
   for (int i = 1; i < count; i++) if (d[i] < d[best]) best = i;
   *loss = d[best];
   return best;
+}
+static Nearest *best_nearest(void) {
+  if (getenv("NO_ASSEMBLY")) return nearest_c;
+#if defined(__x86_64__)
+  __builtin_cpu_init();
+  return __builtin_cpu_supports("avx512f") ? nearest_avx512 : __builtin_cpu_supports("avx2") ? nearest_avx2 : nearest_c;
+#elif defined(__aarch64__)
+  return nearest_neon;
+#else
+  return nearest_c;
+#endif
+}
+static void fill_up(float centres[4][256], int count) { // the assembly takes 16 at a time
+  for (int i = count; i % 16; i++) for (int k = 0; k < 4; k++) centres[k][i] = INFINITY;
 }
 
 static float make_palette(Colours *s, Palette *palette, float centres[4][256], int most_colours) {
@@ -671,8 +786,10 @@ static float make_palette(Colours *s, Palette *palette, float centres[4][256], i
     count++;
   }
   for (int i = 0; i < count; i++) for (int k = 0; k < 4; k++) centres[k][i] = boxes[i].sum[k] / boxes[i].count;
+  fill_up(centres, count);
   free(order), free(other);
 
+  Nearest *nearest = best_nearest();
   double lost = 0, pixels = 0;
   for (int round = 0; round < 5; round++) {
     static _Thread_local double sums[256][5];
@@ -681,7 +798,7 @@ static float make_palette(Colours *s, Palette *palette, float centres[4][256], i
     for (int i = 0; i < s->count; i++) {
       float c[4], loss;
       for (int k = 0; k < 4; k++) c[k] = s->list[i].colour.c[k];
-      int at = nearest(centres, count, c, &loss);
+      int at = nearest((const float (*)[256])centres, count, c, &loss);
       double n = s->list[i].count;
       lost += n * loss, pixels += n;
       for (int k = 0; k < 4; k++) sums[at][k] += n * c[k];
@@ -727,6 +844,8 @@ static Bytes with_palette(const uint8_t *pixels, int width, int height, Colours 
     }
   } else { // what a pixel loses, its neighbours make up for: Floyd and Steinberg
     for (int i = 0; i < palette.count; i++) for (int k = 0; k < 4; k++) centres[k][i] = palette.list[i].c[k];
+    fill_up(centres, palette.count);
+    Nearest *nearest = best_nearest();
     float *errors = calloc((size_t)(width + 2) * 8, sizeof(float));
     if (!errors) goto end;
     for (int y = 0; y < height; y++) {
@@ -741,7 +860,7 @@ static Bytes with_palette(const uint8_t *pixels, int width, int height, Colours 
           c[k] = p[k] + now[4 * x + k] * 0.75f;
           c[k] = c[k] < 0 ? 0 : c[k] > 255 ? 255 : c[k];
         }
-        int at = nearest(centres, palette.count, c, &loss);
+        int at = nearest((const float (*)[256])centres, palette.count, c, &loss);
         float own[4] = {centres[0][at], centres[1][at], centres[2][at], centres[3][at]};
         int is_same = distance(plain, own) == 0;
         index[(size_t)y * width + x] = at;
@@ -768,7 +887,7 @@ static Bytes with_palette(const uint8_t *pixels, int width, int height, Colours 
       }
     }
   }
-  result = write_png(index, width, height, 1, bits, &palette, extra);
+  result = write_png(index, width, height, 1, bits, &palette, extra, 0);
 end:
   free(centres), free(index);
   return result;
@@ -886,7 +1005,7 @@ int image_shrink(const uint8_t *data, size_t size, Bytes *same_kind, Bytes *webp
           if (!grey) *o++ = p[1], *o++ = p[2];
           if (!opaque) *o = p[3];
         }
-        best = smaller(best, write_png(rows, width, height, plain, 8, NULL, &extra));
+        best = smaller(best, write_png(rows, width, height, plain, 8, NULL, &extra, best.n));
       }
       free(rows);
     }
