@@ -147,7 +147,7 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 
 ### Coming from Eta
 
-Plumelet does not run Eta, or any JavaScript, while it makes the site. That would need a JavaScript engine in the program: a lot more code to trust, in one that has few parts on purpose. It is also why Plumelet is fast: it reads a layout once, works out all but what depends on the page, and then makes each page with a few copies. It can only do that because a template has no code that might do anything.
+Plumelet does not run Eta, or any JavaScript, while it makes the site. There are small engines for it, as QuickJS, but the cost is speed: Plumelet reads a layout once, works out all but what depends on the page, and then makes each page with a few copies. With code in the layout, which might do anything, it would have to run it again for each page.
 
 So templates have to be written again, once. Most of it is one for one:
 
@@ -162,9 +162,16 @@ So templates have to be written again, once. Most of it is one for one:
 | `<% for (const post of pagesIn('blog')) { %> … <% } %>` | `{{ each post in pages blog }} … {{ end }}` |
 | `<%= frontmatter.color %>`, and `post.frontmatter.color` in a list | `{{ page.color }}`, and `{{ post.color }}` |
 
-An Eta tag that is left is an error, so none of them goes online.
+You need not know the table by heart. Rename one `.eta` file to `.html`, and build. The error, which `plumelet dev` also shows in the page, goes through the file:
 
-For what a template did with JavaScript:
+```
+error: src/layouts/main.html is for Eta, which Plumelet does not run. Write this instead:
+  line 1: <% layout('/layouts/base') %>  ->  {{ layout base }}
+  line 4: <%= loc.toUpperCase() %>  ->  {{ upper loc }}
+  line 9: <%= Math.round(words / 200) %>  ->  ?
+```
+
+A `?` is for code that depends on what you want. What to do then:
 
 - **A value that code worked out**, as `title.toUpperCase()` or the minutes it takes to read a page: write it in the frontmatter or in `src/data`. What is only looks, as capitals, is for CSS: `text-transform: uppercase`.
 - **A filter**, as posts of one kind: put those pages in a folder, and use `pages <folder>`. Drafts need none.
@@ -251,6 +258,7 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 | `plan.h` | layouts worked out before the pages |
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
 | `drafts.h` | pages that are not in a build yet |
+| `eta.h` | what to write instead of each Eta tag |
 | `pictures.h`, `linked.h`, `images.c` | images: which to make, which of those next to pages to put online, and the JPEG and PNG encoders |
 | `docs.h`, `highlight.h`, `diagram.h` | notes, navigation, table of contents and search; colours for code; flowcharts |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |

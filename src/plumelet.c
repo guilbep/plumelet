@@ -245,6 +245,7 @@ static void load_routes(Json *routes, Json *sections[2], int depth) {
 }
 
 static Names drafts;
+static List eta_pages; // not made: they have to be .html, and not Eta
 static void mix(uint64_t *all, uint64_t stamp);
 static void read_drafts(void);
 static void load_pages(Json *config) {
@@ -256,6 +257,7 @@ static void load_pages(Json *config) {
     Str key = files.items[i];
     int markdown = ends(key, S(".md")), own = -1;
     if (!markdown && !ends(key, S(".html"))) {
+      if (ends(key, S(".eta"))) push(&eta_pages, key);
       if (is_shown_beside(key)) push(&beside_pages, key);
       continue;
     }
@@ -475,8 +477,12 @@ typedef struct {
 
 static Node *read_template(Str path) {
   Buf b = {0};
-  if (!read_into(&b, path.p, 1)) fail("there is no %s", path.p);
-  TemplateIn in = {as_str(b), path.p};
+  if (!read_into(&b, path.p, 1)) {
+    Str eta = text("%.*s.eta", (int)(path.n - strlen(".html")), path.p);
+    if (!access(eta.p, F_OK)) fail("there is no %s, but there is %s: rename it, and build again to see what to write in it", path.p, eta.p);
+    fail("there is no %s", path.p);
+  }
+  TemplateIn in = {as_str(b), path.p, b.p};
   return read_nodes(&in, 0, NULL);
 }
 #include "docs.h"
@@ -1547,6 +1553,7 @@ static int build(void) { // returns what the program does
   clock_gettime(CLOCK_MONOTONIC, &stop);
   printf("%d pages made, %d unchanged, in %.1f ms\n", made, unchanged,
          (stop.tv_sec - start.tv_sec) * 1e3 + (stop.tv_nsec - start.tv_nsec) / 1e6);
+  if (eta_pages.count) printf("src/pages/%.*s%s not made: rename to .html, and build again to see what to write\n", ARG(eta_pages.items[0]), eta_pages.count > 1 ? text(" and %zu more .eta files are", eta_pages.count - 1).p : " is");
   if (drafts.list.count && !is_dev) printf("%zu draft%s left out: `plumelet dev` shows %s\n", drafts.list.count, drafts.list.count > 1 ? "s are" : " is", drafts.list.count > 1 ? "them" : "it");
   if (not_drawn_in) {
     Str file = pages[(not_drawn_in - 1) / locale_count].file[(not_drawn_in - 1) % locale_count];
