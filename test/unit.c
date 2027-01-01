@@ -1,7 +1,16 @@
 // unit.c: parts of the program on their own. `build/unit`, made by `build.sh check`.
+#define _GNU_SOURCE
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+static jmp_buf at_exit; // where fail() goes, when a test expects it
+static int expects_exit;
+static void test_exit(int status) { if (expects_exit) longjmp(at_exit, 1); exit(status); }
 #define main plumelet_main
+#define exit test_exit
 #include "../src/plumelet.c"
 #undef main
+#undef exit
 
 static int checks, wrong;
 #define SAME(found, expected) same_text(__LINE__, found, str(expected))
@@ -30,7 +39,7 @@ static Str escaped(const char *s) {
 }
 static Str colours(const char *language, const char *code) {
   Buf b = {0};
-  highlight_code(&b, str(code), language_named(str(language)));
+  highlight_any(&b, str(code), language_named(str(language)));
   return as_str(b);
 }
 static Str notes(const char *s) {
@@ -158,8 +167,12 @@ static void test_diagrams(void) {
   OK(has(diagram("graph TD\nA\nstyle A fill:#000"), "fill=\"#fff\">A"));
   OK(has(diagram("graph TD\nA\nstyle A fill:#ffe"), "fill=\"#111\">A"));
   OK(has(diagram("graph TD\nA:::x\nclassDef x fill:red"), "fill=\"red\" fill-opacity=\"1\""));
+  Str groups = diagram("graph TD\nsubgraph one [The first]\nA --> B\nend\nsubgraph two\nB\nsubgraph inner\nC\nend\nend\none --> two\nstyle two fill:#000");
+  OK(has(groups, "aria-label=\"A → B, The first → two; The first: A, B; two: inner; inner: C\""));
+  OK(has(groups, "fill=\"#fff\">two</text>"));
   // What is not known is not drawn in part
-  const char *const not[] = {"", "graph", "graph TD\n", "graph XX\nA", "pie\n\"a\": 1", "graph TD\nsubgraph x\nA\nend", "graph TD\nA --> A", "graph TD\nA --> end",
+  const char *const not[] = {"", "graph", "graph TD\n", "graph XX\nA", "pie\n\"a\": 1", "graph TD\nsubgraph x\nA", "graph TD\nsubgraph x\nend", "graph TD\nsubgraph x\nA --> x\nend", "graph TD\nA\nsubgraph\nA\nend",
+                             "graph TD\nsubgraph x\nA\nend\nsubgraph x\nB\nend", "graph TD\nsubgraph x [a\nA\nend", "graph TD\nA --> A", "graph TD\nA --> end",
                              "graph TD\nA[a", "graph TD\nA -->", "graph TD\nA --> |x B", "graph TD\nA[fa:fa-x y]", "graph TD\nA[a <b>c</b>]",
                              "graph TD\nclick A \"x\"", "graph TD\nA\nstyle A fill:url(javascript:x)", "graph TD\nA\nstyle A fill:\"><script>", "graph TD\nstyle B fill:red",
                              "graph TD\nA:::nothing", "%%{init: {}}%%\ngraph TD\nA", "graph TD\nA ~~~ B", "graph TD\nA[`x`]", "graph TD\nA[a #quot; b]", "graph TD\nA[fas:fa-x]",
@@ -168,6 +181,47 @@ static void test_diagrams(void) {
   OK(text_width(S("iii")) < text_width(S("mmm")) && text_width(S("é")) > 0 && !text_width(S("")));
   SAME(color_on(S("#fff")), "#111");
   SAME(color_on(S("#00008b")), "#fff");
+}
+
+static Str fields_of(const char *s) { // `name=value|`, or what is wrong
+  Fields fields = {0};
+  Buf b = {0};
+  Str page = text("---\n%s\n---\ntext", s);
+  expects_exit = 1;
+  if (setjmp(at_exit)) return expects_exit = 0, S("refused");
+  OK(same(from(page, read_fields(page, &fields, S("x"))), S("text")));
+  expects_exit = 0;
+  for (size_t i = 0; i < fields.count; i++) add(&b, text("%.*s=%.*s|", ARG(fields.items[i].name), ARG(fields.items[i].value)));
+  return b.n ? as_str(b) : S("");
+}
+static void test_fields(void) { // and fields.mjs, next to the yaml package
+  SAME(fields_of("title: A: b # c\ndraft: true\nempty:\n"), "title=A: b|draft=true|empty=|");
+  SAME(fields_of("tags:\n  - a\n  - 'b, c'\ndate: 2027-01-01"), "tags=a, b, c|date=2027-01-01|");
+  SAME(fields_of("hero:\n  title: Hi\n  link:\n    url: /a"), "hero=title, link|hero.title=Hi|hero.link=url|hero.link.url=/a|");
+  SAME(fields_of("links:\n- text: A\n  url: /a\n- text: B"), "links.0=text, url|links.0.text=A|links.0.url=/a|links.1=text|links.1.text=B|links=0, 1|");
+  SAME(fields_of("tags: [a, \"b, c\"]\nat: { x: 1, y: [2] }"), "tags=a, b, c|at.x=1|at.y=2|at=x, y|");
+  SAME(fields_of("a: >-\n  one\n  two\n\n  three\nb: |\n  x\n    y"), "a=one two\nthree|b=x\n  y\n|");
+  SAME(fields_of("a: 'it''s'\nb: \"a \\\"b\\\"\"\nc: one\n  two"), "a=it's|b=a \"b\"|c=one two|");
+  const char *const not[] = {"word", "a: 1\na: 2", "a: &x 1", "a: *x", "a: !x 1", "a: [1", "a: \"b", "a: 1\n  b: 2", "a:\n\tb: 1", "a: 'b' c", "  a: 1\nb: 2", "a:\n  b: 1\n c: 2", "- a"};
+  for (size_t i = 0; i < sizeof(not) / sizeof(*not); i++) SAME(fields_of(not[i]), "refused");
+}
+
+static void test_places(void) { // to go on from what is known gives the same as to start again
+  const char *const pieces[] = {"text ", "<", "p", ">", "</", "<a href=", "\"", "'", "x=y", " ", "/", "<!--", "--", "-->", "<!", "<title>", "</title>", "<pre>", "</pre", "<script>", "</script>", "&lt;", "é"};
+  uint32_t random = 7;
+  for (int round = 0; round < 20000; round++) {
+    Buf b = {0};
+    size_t known = 0;
+    for (int i = 0; i < 12; i++) {
+      random = random * 1664525 + 1013904223;
+      add(&b, str(pieces[(random >> 16) % (sizeof(pieces) / sizeof(*pieces))]));
+      if (place_after(as_str(b), &known) == place_at_end(as_str(b))) continue;
+      OK(!"the same place");
+      printf("  %.*s\n", ARG(as_str(b)));
+      break;
+    }
+    free(b.p);
+  }
 }
 
 static void test_markdown(void) {
@@ -191,9 +245,33 @@ static void test_markdown(void) {
   SAME(markdown(m, "# 🦊\n", 0), "<h1 id=\"section\">🦊</h1>");
 }
 
-int main(void) {
+// For fields.mjs: pages on stdin, a 0 after each
+static int read_pages(void) {
+  Buf all = {0};
+  static char part[1 << 16];
+  for (size_t n; (n = fread(part, 1, sizeof(part), stdin)); ) add(&all, (Str){part, n});
+  for (size_t at = 0; at < all.n; at += strlen(all.p + at) + 1) {
+    size_t n = strlen(all.p + at);
+    char *page = alloc(n); // as large as it is, for the sanitizer
+    memcpy(page, all.p + at, n);
+    Fields fields = {0};
+    putchar(1);
+    expects_exit = 1;
+    if (!setjmp(at_exit)) {
+      size_t body = read_fields((Str){page, n}, &fields, S("x"));
+      if (body > n) abort();
+      putchar(2);
+      for (size_t i = 0; i < fields.count; i++) printf("%.*s\4%.*s\3", ARG(fields.items[i].name), ARG(fields.items[i].value));
+    }
+    expects_exit = 0;
+  }
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "fields")) return read_pages();
   md_start();
-  test_texts(), test_json(), test_minify(), test_notes(), test_colours(), test_diagrams(), test_markdown();
+  test_texts(), test_json(), test_minify(), test_notes(), test_colours(), test_diagrams(), test_fields(), test_places(), test_markdown();
   printf("%d checks, %d wrong\n", checks, wrong);
   return wrong > 0;
 }

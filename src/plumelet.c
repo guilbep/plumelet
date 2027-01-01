@@ -16,7 +16,7 @@
 #endif
 
 #define LOCALES 16
-#define VERSION "0.1.4"
+#define VERSION "0.1.5"
 #define THREADS 64
 
 typedef struct {
@@ -340,65 +340,7 @@ static Look look_at_source(size_t i, int l, Look *known) {
   return found;
 }
 
-// ---- Frontmatter: `name: value`, one on each line
-
-static Str field(Fields *fields, Str name) {
-  for (size_t i = 0; i < fields->count; i++) if (same(fields->items[i].name, name)) return fields->items[i].value;
-  return (Str){0};
-}
-
-static void add_field(Fields *fields, Str name, Str value) {
-  if (fields->count == fields->room) {
-    fields->items = realloc(fields->items, (fields->room = fields->room * 2 + 8) * sizeof(Field));
-  }
-  fields->items[fields->count++] = (Field){name, value};
-}
-
-// Returns where the text begins
-static size_t read_fields(Str source, Fields *fields, Str file) {
-  fields->count = 0;
-  if (!starts(source, S("---\n"))) return 0;
-  size_t at = 4;
-  for (;;) {
-    const char *end = memchr(source.p + at, '\n', source.n - at);
-    Str line = {source.p + at, end ? (size_t)(end - source.p) - at : source.n - at};
-    at += line.n + (end != NULL);
-    if (same(line, S("---"))) return at;
-    if (!end) return 0; // it is never closed: a line and a heading
-    line = trim(line);
-    if (!line.n || *line.p == '#') continue;
-    const char *colon = memmem(line.p, line.n, ": ", 2);
-    if (ends(line, S(":")) && !colon) { // a list: `a, b`
-      Buf list = {0};
-      for (Str rest = from(source, at); rest.n;) {
-        size_t before = rest.n;
-        Str item = trim(next_line(&rest));
-        if (!starts(item, S("- ")) || memmem(item.p, item.n, ": ", 2)) break;
-        if (list.n) add(&list, S(", "));
-        add(&list, trim(from(item, 2)));
-        at += before - rest.n;
-      }
-      if (list.n) { add_field(fields, (Str){line.p, line.n - 1}, as_str(list)); continue; }
-    }
-    if (!colon) fail("src/pages/%.*s: \"%.*s\" is not `name: value`", ARG(file), ARG(line));
-    Str value = trim(from(line, colon + 1 - line.p));
-    if (*value.p == '"' || *value.p == '\'') {
-      char quote = *value.p;
-      const char *close = memchr(value.p + 1, quote, value.n - 1);
-      if (!close || memchr(value.p, '\\', close - value.p) || (close + 1 < value.p + value.n && close[1] == quote)) {
-        fail("src/pages/%.*s: this value is not supported: %.*s", ARG(file), ARG(value));
-      }
-      value = (Str){value.p + 1, close - value.p - 1};
-    } else {
-      const char *comment = memmem(value.p, value.n, " #", 2);
-      if (comment) value = trim((Str){value.p, comment - value.p});
-      if (value.n && strchr("[{|>&*!%@`", *value.p)) {
-        fail("src/pages/%.*s: this value is not supported: %.*s", ARG(file), ARG(value));
-      }
-    }
-    add_field(fields, (Str){line.p, colon - line.p}, value);
-  }
-}
+#include "fields.h"
 #include "drafts.h"
 
 // From the frontmatter, or else the first `# heading`
@@ -1566,7 +1508,7 @@ static int build(void) { // returns what the program does
   if (drafts.list.count && !is_dev) printf("%zu draft%s left out: `plumelet dev` shows %s\n", drafts.list.count, drafts.list.count > 1 ? "s are" : " is", drafts.list.count > 1 ? "them" : "it");
   if (not_drawn_in) {
     Str file = pages[(not_drawn_in - 1) / locale_count].file[(not_drawn_in - 1) % locale_count];
-    printf("a diagram in src/pages/%.*s stays code: only flowcharts are drawn, without subgraphs\n", ARG(file));
+    printf("a diagram in src/pages/%.*s stays code: only flowcharts are drawn, and only what is common in them\n", ARG(file));
   }
 #ifdef CHECK_PLANS
   int planned = 0;
@@ -1592,15 +1534,7 @@ static int make_new(const char *folder, int is_docs) {
   return 0;
 }
 
-static const char USAGE[] =
-  "plumelet " VERSION ": makes a website from Markdown and templates\n\n"
-  "  plumelet new <folder>        a small site to start from\n"
-  "  plumelet new --docs <folder> a documentation site, with a menu and a search\n"
-  "  plumelet dev [folder]        shows the site, and each change to it\n"
-  "  plumelet [folder]            makes the site, in dist/\n"
-  "  plumelet preview [folder]    shows dist/ as it will be online\n\n"
-  "  --all          makes all pages again\n"
-  "  --port <n>     for dev and preview\n";
+#include "help.h"
 
 int main(int argc, char **argv) {
   enum { BUILD, DEV, PREVIEW, NEW } command = BUILD;
@@ -1608,18 +1542,21 @@ int main(int argc, char **argv) {
   const char *folder = NULL;
   for (int i = 1; i < argc; i++) {
     char *arg = argv[i];
+    if (i == 1 && !strcmp(arg, "help")) return help(argc > 2 ? argv[2] : NULL);
     if (!strcmp(arg, "--all")) make_all = 1;
     else if (i == 1 && !strcmp(arg, "dev")) command = DEV;
     else if (i == 1 && !strcmp(arg, "preview")) command = PREVIEW;
     else if (i == 1 && !strcmp(arg, "new")) command = NEW;
     else if (command == NEW && !strcmp(arg, "--docs")) is_docs = 1;
-    else if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) return fputs(USAGE, stdout), 0;
+    else if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) return help(NULL);
     else if (!strcmp(arg, "--version")) return puts(VERSION), 0;
     else if (!strcmp(arg, "--port") && i + 1 < argc) {
       char *end;
       port = strtol(argv[++i], &end, 10);
       if (*end || port < 0 || port > 65535) fail("%s is no port", argv[i]);
-    } else if (*arg == '-' || folder) return fputs(USAGE, stderr), 2;
+    } else if (*arg == '-' || folder) {
+      return fprintf(stderr, *arg == '-' ? "there is no %s. Help: plumelet --help\n" : "one folder at a time: what is %s? Help: plumelet --help\n", arg), 2;
+    }
     else folder = arg;
   }
   if (command == NEW) return folder ? make_new(folder, is_docs) : (fputs(USAGE, stderr), 2);

@@ -501,6 +501,43 @@ test("the formula for Homebrew is as its script writes it", () => {
   rmSync(dir, { recursive: true });
 });
 
+test("the help has all settings, and fits in a terminal", () => {
+  const ask = (...words) => spawnSync(program, words, { encoding: "utf8" });
+  const settings = ask("help", "settings").stdout;
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+  const sources = readdirSync(join(root, "src"))
+    .filter((name) => /\.[ch]$/.test(name))
+    .map((name) => readFileSync(join(root, "src", name), "utf8"))
+    .join("");
+  const names = [...sources.matchAll(/(?:is_on\(site, |get\(site, S\(|[^_]wanted\()"(\w+)"/g)];
+  assert.ok(names.length > 12);
+  for (const [, name] of names) {
+    assert.ok(settings.includes(`"${name}"`), `${name} is not in the help`);
+    assert.ok(readme.includes(name), `${name} is not in the README`);
+  }
+  const topics = ["", "site", "templates", "settings", "markdown"];
+  for (const topic of topics) {
+    const { status, stdout } = topic ? ask("help", topic) : ask("--help");
+    assert.equal(status, 0);
+    for (const line of stdout.split("\n")) assert.ok(line.length <= 80, line);
+  }
+  assert.equal(ask("help", "x").status, 2);
+  assert.match(ask("--al").stderr, /there is no --al/);
+});
+
+test("names and lists inside others, in the first lines of a page", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html":
+      "{{ if page.hero }}[{{ page.hero.title }}|{{ page.hero.link.url }}]{{ end }}{{ page.links.1.text }}{{ each p in pages blog }}<i>{{ p.author.name }}</i>{{ end }}{{ raw body }}",
+    "src/pages/about.md":
+      "---\nhero:\n  title: A & b\n  link: { url: /x }\nlinks:\n  - text: one\n  - text: two\n---\ntext\n",
+    "src/pages/blog/a.md": "---\ntitle: A\nauthor:\n  name: Ann\n---\n",
+  });
+  assert.equal(build(dir).status, 0);
+  assert.match(page("en/about.html"), /^\[A &amp; b\|\/x\]two<i>Ann<\/i>/);
+  assert.match(page("en/blog/a.html"), /^<i>Ann<\/i>/);
+});
+
 test("line ends of Windows", () => {
   const text =
     "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
@@ -1154,7 +1191,7 @@ test("mistakes are told, with the file", () => {
       { "src/pages/about.html": "x" },
       /src\/pages\/about\.\w+: there is a .md and a .html for this page/,
     ],
-    [{ "src/pages/about.md": "---\nwrong\n---\n" }, /about.md: "wrong" is not `name: value`/],
+    [{ "src/pages/about.md": "---\nwrong\n---\n" }, /about.md: this is not `name: value`: "wrong"/],
     [{ "src/data/en.json": '{"a" 1}' }, /src\/data\/en.json is not valid JSON near "}"/],
     [{ "src/data/en.json": '{"a": 1} x' }, /en.json is not valid JSON/],
     [{ "src/data/en.json": '{"a": "b' }, /en.json is not valid JSON/],
@@ -1193,7 +1230,7 @@ test("mistakes are told, with the file", () => {
   assert.equal(status, 1);
   assert.match(stderr, /has files already/);
   assert.deepEqual(files(full), before);
-  const { dir } = site({ "src/pages/about.md": "---\ntags: [a, b]\n---\n" });
+  const { dir } = site({ "src/pages/about.md": "---\ntags: &a b\n---\n" });
   assert.match(build(dir).out, /src\/pages\/about.md: this value is not supported/);
 });
 
@@ -1259,7 +1296,7 @@ test("new makes a site, build fills it and preview serves that", async (t) => {
   assert.equal(await page.text(), readFileSync(join(dir, "dist/en/index.html"), "utf8"));
   assert.equal((await fetch(`${url}/.plumelet/events`)).status, 404);
   for (const args of [["--what"], ["new"], ["a", "b"]]) assert.equal(run(...args).status, 2);
-  assert.match(run("--help").stdout, /plumelet new <folder>/);
+  assert.match(run("--help").stdout, /plumelet new my-site/);
 });
 
 test("a .webp that there is not is the image itself", async () => {

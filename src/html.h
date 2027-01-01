@@ -112,9 +112,12 @@ static size_t minify_html(Str html, char *out) {
 }
 
 enum { UNKNOWN = -1, IN_TEXT = 0, IN_TAG, AFTER_EQUALS, IN_QUOTES, IN_APOSTROPHES, IN_VERBATIM };
-static int place_at_end(Str html) { // reads tags as minify_html() does
-  const char *p = html.p, *end = p + html.n;
+// Reads tags as minify_html() does. `known`: how far it is known to be text; to go on
+// from there when there is more.
+static int place_after(Str html, size_t *known) {
+  const char *p = html.p + *known, *end = html.p + html.n;
   while (p < end) {
+    *known = p - html.p;
     const char *start = p = memchr(p, '<', end - p);
     if (!p) return IN_TEXT;
     if (++p == end) return UNKNOWN;
@@ -164,6 +167,7 @@ static int place_at_end(Str html) { // reads tags as minify_html() does
   }
   return IN_TEXT;
 }
+static int place_at_end(Str html) { return place_after(html, &(size_t){0}); }
 
 static int has_space(Str s) {
   for (size_t i = 0; i < s.n; i++) if (blank(s.p[i])) return 1;
