@@ -29,10 +29,13 @@ typedef struct { char *text; size_t size; int last; } Id;
 struct Markdown {
   uint64_t *bits; size_t bits_room;
   Id *ids; size_t ids_count, ids_room; // open addressing; a power of two
+  uint32_t *taken; size_t taken_room;  // the places in it that are
   char *names; size_t names_size, names_room;
   char *raw; size_t raw_size, raw_room;
   char *out;
   MdLink *links; size_t links_count, links_room;
+  const char *text, *end;
+  int defines; // whether there are `[name]: address`: 0: not looked yet, 1: no, 2: yes
 };
 
 const MdLink *md_links(const Markdown *m, size_t *count) {
@@ -171,8 +174,8 @@ static void clear_ids(Markdown *m, size_t text_size) {
   if (need > m->ids_room) {
     free(m->ids);
     m->ids = calloc(m->ids_room = need, sizeof(Id));
-  } else if (m->ids_count) {
-    memset(m->ids, 0, m->ids_room * sizeof(Id));
+  } else {
+    for (size_t i = 0; i < m->ids_count; i++) m->ids[m->taken[i]] = (Id){0};
   }
   m->ids_count = m->names_size = 0;
   if (m->names_room < text_size * 8 + 4096) {
@@ -186,12 +189,16 @@ static void add_id(Markdown *m, Id *at, const char *text, size_t size, int last)
   memcpy(copy, text, size);
   m->names_size += size;
   *at = (Id){copy, size, last};
+  m->taken = grow(m->taken, &m->taken_room, m->ids_count + 1, sizeof(*m->taken));
+  m->taken[m->ids_count] = at - m->ids;
   if (++m->ids_count * 2 < m->ids_room) return;
   Id *old = m->ids;
   size_t room = m->ids_room;
   m->ids = calloc(m->ids_room = room * 2, sizeof(Id));
-  for (size_t i = 0; i < room; i++) {
-    if (old[i].text) *find_id(m, old[i].text, old[i].size) = old[i];
+  for (size_t i = 0, n = 0; i < room; i++) {
+    if (!old[i].text) continue;
+    Id *to = find_id(m, old[i].text, old[i].size);
+    *to = old[i], m->taken[n++] = to - m->ids;
   }
   free(old);
 }
@@ -319,9 +326,18 @@ static const unsigned char LINK[256] = {
 };
 static int is_link_char(unsigned char c) { return LINK[c]; }
 
-typedef enum { IN_LINE, IN_CELL, IN_HEADING } Place;
+typedef enum { IN_LINE, IN_QUOTE, IN_CELL, IN_HEADING } Place;
 
-// Text up to the end of a line, a cell (at `|`) or a link's text (at `stop`).
+static int is_text_start(const char *p);
+
+// After the end of a line: where its paragraph goes on, or NULL. Spaces there
+// mean nothing.
+static const char *next_text(const char *p, const char *end) {
+  for (p++; p < end && *p == ' ';) p++;
+  return p < end && is_text_start(p) ? p : NULL;
+}
+
+// Text up to the end of a paragraph, a line of a quote, a cell (at `|`) or a link's text (at `stop`).
 // Emphasis has to end where it began. NULL: not sure.
 static const char *inline_text(Markdown *m, const In *in, const char *p, const char *stop, Place place, char **out) {
   char *o = *out;
@@ -334,8 +350,14 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
     o += n;
     char c = *p;
     switch (c) {
-      case '\n':
-        goto end;
+      case '\n': {
+        const char *next = place == IN_LINE ? next_text(p, m->end) : NULL;
+        if (!next) goto end;
+        if (p[-1] == ' ') return UNSURE;
+        *o++ = ' ';
+        start = p = next;
+        break;
+      }
       case '|':
         if (place != IN_CELL) { *o++ = c; p++; break; }
         goto end;
@@ -402,7 +424,7 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
       case '`': {
         const char *q = p + 1;
         if (*q == '`' || *q == ' ') return UNSURE;
-        while (*q != '`' && *q != '\n') q++;
+        while (*q != '`' && (*q != '\n' || (place == IN_LINE && q > p + 1 && q[-1] != ' ' && next_text(q, m->end)))) q++;
         if (*q != '`' || q[1] == '`') return UNSURE;
         if (stop && q > stop) return UNSURE;
         PUT("<code>");
@@ -411,6 +433,11 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
           if (*p == ' ' && p[-1] == ' ') {
             if (place == IN_HEADING) return UNSURE;
             continue;
+          }
+          if (*p == '\n') {
+            p = start = next_text(p, m->end);
+            *o++ = ' ';
+            if (p == q) break;
           }
           o = put_escaped(o, *p);
         }
@@ -447,8 +474,15 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
       case '[': {
         if (stop) return UNSURE;
         const char *close = p + 1;
-        while (*close != ']' && *close != '[' && *close != '\n') close++;
-        if (*close != ']' || close == p + 1 || close[1] != '(') return UNSURE;
+        while (*close != ']' && *close != '[' && (*close != '\n' || (place == IN_LINE && next_text(close, m->end)))) close++;
+        if (*close != ']' || close == p + 1) return UNSURE;
+        if (close[1] != '(') { // no link, unless there is an address for that name
+          if (!m->defines) m->defines = 1 + (memmem(m->text, m->end - m->text, "]:", 2) != NULL);
+          if (m->defines == 2 || close[1] == '[' || close == p + 2) return UNSURE; // `[x]`: a task
+          *o++ = c;
+          p++;
+          break;
+        }
         const char *url = close + 2, *q = url;
         while (is_link_char(*q)) q++;
         if (*q != ')' || q == url) return UNSURE;
@@ -548,6 +582,7 @@ size_t md_fast(Markdown *m, const char *text, size_t size, char *out) {
   clear_ids(m, size);
   m->out = out;
   m->links_count = 0;
+  m->text = text, m->end = end, m->defines = 0;
   In in = {text, m->bits};
 
   while (p < end) {
@@ -587,7 +622,7 @@ size_t md_fast(Markdown *m, const char *text, size_t size, char *out) {
       PUT("<blockquote> <p>");
       for (;;) {
         if (p[1] != ' ' || !is_text_start(p + 2)) return NO;
-        if (!(p = inline_text(m, &in, p + 2, NULL, IN_LINE, &o)) || p[-1] == ' ') return NO;
+        if (!(p = inline_text(m, &in, p + 2, NULL, IN_QUOTE, &o)) || p[-1] == ' ') return NO;
         p++;
         if (p >= end || *p != '>') break;
         *o++ = ' ';
@@ -673,13 +708,9 @@ size_t md_fast(Markdown *m, const char *text, size_t size, char *out) {
       if (p < end && *p != '\n') return NO;
     } else {
       PUT("<p>");
-      for (;;) {
-        if (!is_text_start(p)) return NO;
-        if (!(p = inline_text(m, &in, p, NULL, IN_LINE, &o)) || p[-1] == ' ') return NO;
-        p++;
-        if (p >= end || *p == '\n') break;
-        *o++ = ' ';
-      }
+      if (!is_text_start(p)) return NO;
+      if (!(p = inline_text(m, &in, p, NULL, IN_LINE, &o)) || p[-1] == ' ') return NO;
+      if (++p < end && *p != '\n') return NO;
       PUT("</p> ");
     }
   }

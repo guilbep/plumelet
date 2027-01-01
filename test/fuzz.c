@@ -14,12 +14,12 @@ static const char *PARTS[] = {
   "`code`", "`a < b`", "`", "``", "*", "*", "**", "**", "*em*", "**strong**", "_em_", "__strong__", "**_x_**", "_", "__", "snake_case", "(", ")", "[", "]", "](", "[link](page.md)",
   "[a *b*](x.html#y)", "[`c`](https://example.com/a_b)", "![img](a.png)", "|", "| ", " |", "\n| a | b |\n| - | - |\n| c | d |\n", "\n|---|---|\n", "| **x** | `y` |\n",
   "&", "&amp;", "<", ">", "<b>", "</b>", "\"", "'", "\\", "\\*", "!", "!", ":", "http://a.b", "https://example.com", "www.a.b", "me@a.b", "@", "---", "===", "\n---\n",
-  ".", ",", ";", "?", "%", "$", "/", "=", "^", "{", "}", "[ ] ", "[x] ", "\r", "[a]: b\n", "é", " a", "a ",
+  ".", ",", ";", "?", "%", "$", "/", "=", "^", "{", "}", "[ ] ", "[x] ", "\r", "[a]: b\n", "[a]", "[x\ny](z)", "\n  ", "\n   x", "é", " a", "a ",
 };
 static const char *PLAIN[] = {
   "word ", "Some words, and more. ", "a (b) ", "it's 42 % ", "Été — ", "*em* ", "**strong** ", "`code` ", "[link](page.md) ", "[a b](https://example.com/x) ",
   "word\n", "end.\n\n", "end\n\n", "\n\n## Title\n\n", "\n\n- item ", "\n- item ", "\n  - inner ", "\n\n1. one ", "\n2. two ", "\n\n> quote ", "\n> more ",
-  "\n\n| a | b |\n| - | - |\n| c | d |\n", "| `x` | **y** |\n", "\n\n```js\ncode < 1\n```\n\n", "x < y ", "a & b ", "\"quoted\" ", "snake_case ", "~5 ",
+  "\n\n| a | b |\n| - | - |\n| c | d |\n", "| `x` | **y** |\n", "\n  more of it ", "\ngoes on ", "\n      far in ", "[a\nb](page.md) ", "[a b\n  c *d*](x) ", "[1] ", "[note] ", "[a\nb] ", "**a\nb** ", "*a\n  b* ", "`a\n b` ", "`a <\nb` ", "\n\n```js\ncode < 1\n```\n\n", "x < y ", "a & b ", "\"quoted\" ", "snake_case ", "~5 ",
 };
 #define COUNT (sizeof(PARTS) / sizeof(*PARTS))
 
