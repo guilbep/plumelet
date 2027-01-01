@@ -19,6 +19,17 @@ Link to the file, as in your editor: `[Settings](../reference/settings.md)` beco
 
 Images can be next to the page: `![A plan](plan.png)`. They become smaller, and WebP.
 
+## Diagrams
+
+A flowchart in Mermaid's language becomes a picture when the site is built:
+
+```mermaid
+graph LR
+  a[Write] --> b[Build] --> c{Right?}
+  c -->|yes| d([Online])
+  c -->|no| a
+```
+
 ## A page that moved
 
 Keep the old address working, in `site.json`:

@@ -275,7 +275,7 @@ static void load_pages(Json *config) {
 
 // `"folders": true`: each page is in a folder, `/about/` and about/index.html,
 // which a host serves that knows nothing of `/about`.
-static int makes_folders, highlights;
+static int makes_folders;
 static int is_on(Json *site, const char *name) { Json *v = get(site, str(name)); return v && is(v, "true"); }
 static void paths_as_folders(void) {
   for (size_t i = 0; i < page_count; i++) {
@@ -827,7 +827,7 @@ typedef struct {
   struct Link { size_t at, size; int is_href; } *links;
   size_t count, room;
   Buf plain;      // as the converter wrote it
-  Buf other;      // for highlight()
+  Buf other;      // for change_code()
   Shift *shifts;
   size_t shift_count, shift_room;
   int has_plain;
@@ -1454,7 +1454,7 @@ static int build(void) { // returns what the program does
   site_url = text_for(get(site, S("siteUrl")), S(""));
   default_layout = text_for(get(site, S("layout")), S(""));
   if (!default_layout.n) default_layout = S("main");
-  makes_folders = is_on(site, "folders"), highlights = is_on(site, "highlight");
+  makes_folders = is_on(site, "folders"), highlights = is_on(site, "highlight"), draws = is_on(site, "diagrams");
   rewrite_links = !is(get(site, S("rewriteLinks")), "false");
   Json *base = get(config, S("basePath"));
   for (Json *b = base ? base->child : NULL; b; b = b->next) {
@@ -1507,6 +1507,10 @@ static int build(void) { // returns what the program does
   clock_gettime(CLOCK_MONOTONIC, &stop);
   printf("%d pages made, %d unchanged, in %.1f ms\n", made, unchanged,
          (stop.tv_sec - start.tv_sec) * 1e3 + (stop.tv_nsec - start.tv_nsec) / 1e6);
+  if (not_drawn_in) {
+    Str file = pages[(not_drawn_in - 1) / locale_count].file[(not_drawn_in - 1) % locale_count];
+    printf("a diagram in src/pages/%.*s stays code: only flowcharts are drawn, without subgraphs\n", ARG(file));
+  }
 #ifdef CHECK_PLANS
   int planned = 0;
   for (int i = 0; i < threads; i++) planned += workers[i].planned;

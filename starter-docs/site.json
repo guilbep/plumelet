@@ -3,5 +3,6 @@
   "defaultLocale": "en",
   "search": true,
   "highlight": true,
+  "diagrams": true,
   "folders": true
 }

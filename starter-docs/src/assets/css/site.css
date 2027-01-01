@@ -17,8 +17,8 @@ a { color: var(--accent); }
 button, input { font: inherit; color: inherit; }
 button { border: 0; background: none; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-svg { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-svg .half { fill: currentColor; stroke: none; }
+:where(svg:not(.diagram svg)) { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.theme svg .half { fill: currentColor; stroke: none; }
 .skip { position: absolute; top: -60px; z-index: 3; padding: 8px 14px; background: var(--back); }
 .skip:focus { top: 8px; left: 8px; }
 
