@@ -33,6 +33,35 @@ Measured [every week](.github/workflows/benchmark.yml) with the latest version o
 
 On your machine: `./build.sh && node bench/compare.mjs <folder>`.
 
+### A real wiki, next to Zensical
+
+The same documentation site of 76 pages with both, in January 2027: Zensical 0.1.8 with its own theme, and Plumelet with a layout that looks the same. Both have a menu, a search, a table of contents, code colours and a dark mode.
+
+| Lighthouse 13.9.1, phone | Zensical | Plumelet |
+| - | - | - |
+| Performance: home | 89 | **100** |
+| Performance: text | 93 | **100** |
+| Performance: large images | 73 | **100** |
+| Performance: a diagram | 64 | **100** |
+| Accessibility | 96 | **100** |
+| Best practices | 96 | **100** |
+| SEO | 100, and 92 with the images | the same |
+| The main content shows after | 3.1 to 3.6 s, and 24.6 s with the images | **0.8 s** |
+| To load: text / images / diagram | 290 / 4,694 / 2,015 KB | **104 / 491 / 157 KB** |
+
+On a desktop, performance is 100, 100, 79 and 90 with Zensical, and 100 on all four with Plumelet. The middle of 3 runs, both behind the same server with gzip. What makes the difference: smaller images in WebP, diagrams drawn when the site is built, the site's own fonts, and little JavaScript.
+
+| Build, ms | Zensical | Plumelet | |
+| - | - | - | - |
+| All pages | 1,048 | **15.7** | 67x |
+| One page edited | 439 | **11.1** | 40x |
+| Nothing changed | 405 | **2.9** | 140x |
+| The very first, with 27 images to make smaller | **1,048** | 4,399 | |
+
+The whole process, the middle of 5 to 31 runs, on 4 cores. Zensical leaves images as they are. Plumelet makes them smaller once, and keeps them in `.plumelet`.
+
+### Cores
+
 It uses all the cores that it may, up to 64, but the disk sets the pace: with one core, some nine tenths of the time of a first build are the system's, to read and write the files. The system also makes one file at a time in a folder. So more cores help less and less, and least of all with all pages in one folder:
 
 | First build of 8,000 pages, ms | 1 core | 2 | 4 |
