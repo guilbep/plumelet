@@ -631,6 +631,15 @@ test("spaces around parts that are left out", () => {
   assert.equal(page("en/about.html"), "<p>a c</p> y <i>en</i> <i>fr</i> <b>e</b> <p>text</p>");
 });
 
+test("spaces in a tag stay, also after a condition", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": `<p  {{ if page.yes }} a="1"{{ end }} b>{{ raw body }}</p>`,
+    "src/pages/about.md": "---\nyes: y\n---\ntext",
+  });
+  assert.equal(build(dir).status, 0);
+  assert.equal(page("en/about.html"), '<p   a="1" b><p>text</p> </p>');
+});
+
 test("code gets colours, and keeps its text", () => {
   const code = (language, text) => `\`\`\`${language}\n${text}\n\`\`\`\n`;
   const { dir, page } = site({

@@ -57,8 +57,8 @@ static Plan *make_plan(Program *program, int l) {
   Buf whole = {0};
   int bodies = 0;
   for (size_t i = 0; i <= count; i++) {
+    place[i] = place_at_end(as_str(whole));
     if (marked[i]) {
-      place[i] = place_at_end(as_str(whole));
       if (place[i] == UNKNOWN) return NULL;
       add_mark(&whole, i);
     }
@@ -115,8 +115,7 @@ static Plan *make_plan(Program *program, int l) {
         left = from(left, piece.n);
         step->type = P_TEXT;
         step->text = piece;
-        int before = i && marked[i] ? place[i] : IN_TEXT;
-        step->may_double = piece.n && i && *piece.p == ' ' && before == IN_TEXT;
+        step->may_double = piece.n && i && *piece.p == ' ' && place[i] == IN_TEXT;
         break;
       }
     }
