@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import sharp from "sharp";
 
 const [seconds = 20, name = process.env.PLUMELET ?? "build/plumelet"] = process.argv.slice(2);
 const program = resolve(name);
@@ -23,17 +24,45 @@ const all = (dir) =>
     .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1))
     .sort();
 
+// Of these, some get smaller sizes
+const pictures = await Promise.all(
+  [400, 640, 1100, 1600].map((width) => {
+    const data = Buffer.from(
+      { length: width * 60 * 3 },
+      (_, i) => ((i / 3) % width) / 7 + (i % 91),
+    );
+    return sharp(data, { raw: { width, height: 60, channels: 3 } })
+      .jpeg()
+      .toBuffer();
+  }),
+);
 let count = 0;
 const page = () => `${one(["", "blog/", "b/"])}${one(["a", "b", "c", "d"])}`;
 const file = () => `${one(["", "blog/"])}${one(["f", "g"])}.${one(["pdf", "svg"])}`;
+const image = () => `${one(["", "blog/", "assets/images/"])}${one(["h", "i"])}.jpg`;
 const text = () => {
   const draft = !random(3);
   const head = `---\ntitle: T${++count}\ndraft: ${draft}\nlayout: ${one(["main", "list"])}\n---\n`;
-  return `${head}${draft ? "SECRET " : ""}[a](/${page()}.md) [f](/${file()}) ![g](/${file()})\n`;
+  return `${head}${draft ? "SECRET " : ""}[a](/${page()}.md) [f](/${file()}) ![g](/${file()}) ![h](/${image()})\n`;
 };
 const CHANGES = {
   page: () => write(`src/pages/${page()}${one(["", "", ".fr"])}.md`, text()),
   file: () => write(`src/pages/${file()}`, `${random(5)}`),
+  image: () => {
+    const path = image();
+    write(`src/${path.startsWith("assets") ? "" : "pages/"}${path}`, one(pictures));
+  },
+  settings: () =>
+    write(
+      "site.json",
+      `{ "search": true, "imageDimensions": ${!random(2)}, "imageWidth": ${one([500, 900])} }`,
+    ),
+  cache: () => {
+    const files = fs.existsSync(join(site, ".plumelet/cache"))
+      ? all(join(site, ".plumelet/cache"))
+      : [];
+    if (files.length) fs.rmSync(join(site, ".plumelet/cache", one(files)));
+  },
   remove: () => {
     const files = all(join(site, "src/pages"));
     if (files.length > 3) fs.rmSync(join(site, "src/pages", one(files)));

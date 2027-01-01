@@ -83,6 +83,14 @@ test("the starter is byte for byte the plugin's", () => {
   mkdirSync(join(reference, "node_modules"));
   symlinkSync(plugin, join(reference, "node_modules/vite-ssr-i18n-basic"));
   symlinkSync(join(root, "node_modules/vite"), join(reference, "node_modules/vite"));
+  // The plugin's has nothing about images yet
+  const css = "src/assets/css/site.css";
+  const styles = readFileSync(join(root, "starter", css), "utf8");
+  assert.equal(
+    styles.replace("img {\n  max-width: 100%;\n  height: auto;\n}\n\n", ""),
+    readFileSync(join(reference, css), "utf8"),
+  );
+  writeFileSync(join(reference, css), styles);
   const made = spawnSync(process.execPath, [join(plugin, "create/index.js"), "build"], {
     cwd: reference,
     encoding: "utf8",
@@ -1339,6 +1347,88 @@ test(
       files(join(dir, "dist")).map((name) => [name, page(name)]),
       before,
     );
+  },
+);
+
+// As a photo: with a flat color, a smaller size is no use
+const photo = (width, height) =>
+  sharp(
+    Buffer.from({ length: width * height * 3 }, (_, i) => {
+      const [x, y] = [((i / 3) | 0) % width, (i / 3 / width) | 0];
+      return 128 + 60 * Math.sin(x / 9 + (i % 3)) + 50 * Math.cos(y / 7 + x / 31);
+    }),
+    { raw: { width, height, channels: 3 } },
+  )
+    .jpeg({ quality: 95 })
+    .toBuffer();
+
+test(
+  "large images in Markdown come in several sizes",
+  { skip: program.endsWith("-dev") },
+  async () => {
+    const settings = JSON.parse(readFileSync(join(root, "starter/site.json"), "utf8"));
+    const { dir, page, edit } = site({
+      "site.json": JSON.stringify({ ...settings, imageWidth: 700, imageDimensions: false }),
+      "src/layouts/main.html":
+        '<img src="x.png" srcset="{{ srcset /assets/images/big.webp }}">{{ srcset /assets/images/small.jpg }}|{{ raw body }}',
+      "src/pages/about.md": [
+        "![Big](/assets/images/big.jpg 'a > b') ![Small](/assets/images/small.webp) ![Beside](in/my%20sea.jpg)",
+        "",
+        '<img src="/assets/images/big.webp" srcset="mine"> <img width="5" src="/assets/images/big.webp">',
+        "",
+        '`` <img src="/assets/images/big.webp"> ``',
+      ].join("\n"),
+      "src/pages/in/my sea.jpg": await photo(700, 60),
+      "src/assets/images/big.jpg": await photo(1600, 100),
+      "src/assets/images/small.jpg": await photo(500, 60),
+    });
+    assert.match(build(dir).out, /^3 images made smaller/m);
+    const html = page("en/about.html");
+    const [top, big, small, beside, mine, wide] = html.match(/<img .*?[^ab ]>/g);
+    const set = /srcset="([^"]*)"/.exec(top)[1];
+    assert.match(
+      set,
+      /^\/assets\/images\/big-480\.(\w{8})\.webp 480w, \/assets\/images\/big-800\.\1\.webp 800w, \/assets\/images\/big-1200\.\1\.webp 1200w, \/assets\/images\/big\.\1\.webp 1600w$/,
+    );
+    assert.ok(big.includes(` srcset="${set}" sizes="(min-width: 700px) 700px, 100vw"`), big);
+    assert.match(big, /title="a (>|&gt;) b"/);
+    assert.match(small, /^<img src="[^"]*\.webp" alt="Small">$/);
+    assert.match(beside, /my%20sea-480\.\w{8}\.webp 480w, [^ ]*my%20sea\.\w{8}\.webp 700w"/);
+    assert.match(mine, /webp" srcset="mine">$/);
+    assert.ok(wide.includes(set) && !wide.includes("height"), wide);
+    assert.match(html, /<code>&lt;img src=("|&quot;)\/assets\/images\/big\.webp\1&gt;<\/code>/);
+    assert.match(html, /webp 1600w"> ?\|/);
+    const sizes = [...`${set}, ${/srcset="([^"]*)"/.exec(beside)[1]}`.matchAll(/(\/\S+) (\d+)w/g)];
+    assert.equal(sizes.length, 6);
+    for (const [, path, width] of sizes) {
+      const file = readFileSync(join(dir, "dist", decodeURIComponent(path)));
+      assert.equal((await sharp(file).metadata()).width, +width);
+    }
+
+    // What is gone is made again, from the cache
+    const before = files(join(dir, "dist")).sort();
+    rmSync(join(dir, "dist", decodeURIComponent(sizes[5][1])));
+    rmSync(join(dir, "dist", sizes[0][1]));
+    assert.doesNotMatch(build(dir).out, /smaller/);
+    assert.deepEqual(files(join(dir, "dist")).sort(), before);
+
+    edit({ "site.json": JSON.stringify({ ...settings, imageDimensions: true }) });
+    assert.match(build(dir).out, /^[1-9]\d* pages made/m);
+    const again = page("en/about.html").match(/<img .*?[^ab ]>/g);
+    assert.match(again[1], /672px, 100vw" width="1600" height="100" alt="Big"/);
+    assert.match(again[2], /\.webp" width="500" height="60" alt="Small">$/);
+    assert.match(again[3], /width="700" height="60" alt="Beside"/);
+    assert.doesNotMatch(again[5], /height/, "it has a width already");
+
+    // Smaller than before: the sizes go as well
+    edit({ "src/assets/images/big.jpg": await photo(500, 60) });
+    build(dir);
+    assert.ok(!files(join(dir, "dist")).some((name) => /big-\d+/.test(name)));
+    edit({ "site.json": JSON.stringify({ ...settings, images: false }) });
+    build(dir);
+    assert.doesNotMatch(page("en/about.html"), /480w/);
+    edit({ "site.json": JSON.stringify({ ...settings, imageWidth: "wide" }) });
+    assert.match(build(dir).out, /imageWidth is how wide/);
   },
 );
 

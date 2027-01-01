@@ -52,7 +52,7 @@ static void find_linked(Str output, Str html) {
 
 static int is_elsewhere(Str path) { // the same file is in src/assets/images too
   for (size_t i = 0; i < picture_count; i++) {
-    if (!starts(pictures[i].name, S(BESIDE)) && (same(pictures[i].path, path) || same(pictures[i].webp, path))) return 1;
+    if (!starts(pictures[i].name, S(BESIDE)) && is_version(&pictures[i], path)) return 1;
   }
   return 0;
 }
@@ -62,8 +62,8 @@ static void publish_one(void *unused, size_t i) {
   (void)unused;
   Picture *p = &pictures[i];
   if (!starts(p->name, S(BESIDE))) return;
-  for (int webp = 0; webp < 2; webp++) {
-    Str path = webp ? p->webp : p->path;
+  for (int k = 0; k < VERSIONS; k++) {
+    Str path = version_of(p, k);
     if (!path.n) continue;
     const char *output = text("dist%.*s", ARG(path)).p;
     int is_there = modified(output) != 0;
@@ -71,7 +71,7 @@ static void publish_one(void *unused, size_t i) {
       p->is_linked = 1;
       if (is_there) continue;
       Buf b = {0};
-      read_picture(p, webp, &b);
+      read_picture(p, k, &b);
       write_file(output, as_str(b));
       free(b.p);
     } else if (is_there && !is_elsewhere(path)) {

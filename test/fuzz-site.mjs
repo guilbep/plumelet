@@ -2,10 +2,11 @@
 // `plumelet-check` has to build them, with the same pages both ways, or say what is
 // wrong; a crash or a difference stops this.
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import sharp from "sharp";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const [seconds = 20, program = join(root, "build/plumelet-check")] = process.argv.slice(2);
@@ -92,6 +93,12 @@ const PARTS = [
   '">',
   '<a href="{{ page.path }}">',
   '<img src="a.png">',
+  '<img src="{{ asset /assets/images/wide.png }}" srcset="{{ srcset /assets/images/wide.png }}">',
+  "![w](/assets/images/wide.png)",
+  "[![w](/assets/images/wide.png 'a > b')](about.md)",
+  '<img alt=\'"\' src="/assets/images/wide.webp" width=3>',
+  '"imageDimensions":true,',
+  '"imageWidth":500,',
   'href="x y"',
   'src="',
   "=",
@@ -116,6 +123,19 @@ const random = (n) => Math.floor(Math.random() * n);
 const original = {};
 const dir = join(work, "site");
 cpSync(join(root, "starter"), dir, { recursive: true });
+// With smaller sizes
+mkdirSync(join(dir, "src/assets/images"), { recursive: true });
+writeFileSync(
+  join(dir, "src/assets/images/wide.png"),
+  await sharp(
+    Buffer.from({ length: 900 * 40 }, (_, i) => (i % 900) / 5 + (i % 37)),
+    {
+      raw: { width: 900, height: 40, channels: 1 },
+    },
+  )
+    .png()
+    .toBuffer(),
+);
 for (const name of FILES) original[name] = readFileSync(join(dir, name), "utf8");
 
 const stop = Date.now() + seconds * 1000;

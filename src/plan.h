@@ -172,6 +172,7 @@ static Str plain_html(Worker *w, Str source) {
     text->plain.n = md_complete(w->markdown, source.p, source.n, text->plain.p);
     text->has_plain = 1;
     if (highlights || draws) change_code(&text->plain, &text->other, &text->shifts, &text->shift_count, &text->shift_room);
+    if (rewrite_links) change_images(&text->plain, text->key, &text->other, &text->shifts, &text->shift_count, &text->shift_room);
   }
   return as_str(text->plain);
 }
@@ -181,8 +182,16 @@ static void add_body_link(Text *text, size_t at, size_t size, int is_href) {
   text->links[text->count++] = (struct Link){at, size, is_href};
 }
 
-static void convert(Worker *w, Str source) {
+static void shift_links(Text *text) {
+  for (size_t i = text->count, k = text->shift_count; i--;) {
+    while (k && text->shifts[k - 1].at > text->links[i].at) k--;
+    if (k) text->links[i].at += text->shifts[k - 1].more;
+  }
+}
+
+static void convert(Worker *w, Str source, Str key) {
   Text *text = &w->text;
+  text->key = key;
   text->html.n = text->count = text->has_plain = text->is_ready = 0;
   reserve(&text->html, MD_ROOM(source.n));
   size_t n = md_fast(w->markdown, source.p, source.n, text->html.p), count;
@@ -191,12 +200,8 @@ static void convert(Worker *w, Str source) {
     text->is_ready = n > 0;
     const MdLink *links = md_links(w->markdown, &count);
     for (size_t i = 0; i < count; i++) add_body_link(text, links[i].at, links[i].size, links[i].is_href);
-    if ((highlights || draws) && change_code(&text->html, &text->other, &text->shifts, &text->shift_count, &text->shift_room)) {
-      for (size_t i = text->count, k = text->shift_count; i--;) {
-        while (k && text->shifts[k - 1].at > text->links[i].at) k--;
-        if (k) text->links[i].at += text->shifts[k - 1].more;
-      }
-    }
+    if ((highlights || draws) && change_code(&text->html, &text->other, &text->shifts, &text->shift_count, &text->shift_room)) shift_links(text);
+    if (rewrite_links && change_images(&text->html, key, &text->other, &text->shifts, &text->shift_count, &text->shift_room)) shift_links(text);
     return;
   }
   Str plain = plain_html(w, source);

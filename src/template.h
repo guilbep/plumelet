@@ -6,7 +6,7 @@
 //   {{ full here fr }}                       with the site's address
 //   {{ raw toc }}                           links to the headings of a Markdown page
 //   {{ nav.section }}  {{ nav.next.path }}   where the page is in the navigation: also tab, group, title, previous
-//   {{ asset /assets/styles/site.css }}      the hashed path; `inline` for the content
+//   {{ asset /assets/styles/site.css }}      the hashed path; `inline` for the content, `srcset` for an image's sizes
 //   {{ if a == b }} … {{ else }} … {{ end }} also `!=`, or a value alone
 //   {{ each l in languages }} … {{ end }}    also `menu`, `tabs`, and `pages blog`
 //   {{ body with posts at '<!-- posts -->' }} the body, with a partial in place of a mark

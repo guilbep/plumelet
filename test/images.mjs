@@ -41,7 +41,14 @@ const flat = (width, height) =>
   ]);
 
 const photo = () => drawing(403, 277, 3);
+const large = (channels = 3) => drawing(1503, 1007, channels);
 const cases = {
+  "large.jpg": large().jpeg({ quality: 95 }),
+  "large-profile.jpg": large().withIccProfile("p3").jpeg({ quality: 95 }),
+  "large-gray.jpg": large(1).toColourspace("b-w").jpeg({ quality: 95 }),
+  "large-turned.jpg": large().withMetadata({ orientation: 6 }).jpeg({ quality: 95 }),
+  "large-alpha-profile.png": drawing(1101, 333, 4).withIccProfile("p3").png(),
+  "large-flat.png": flat(1301, 755).png(),
   "1x1.png": flat(2, 2).resize(1, 1).png(),
   "1x1.jpg": flat(2, 2).resize(1, 1).jpeg(),
   "9x1.jpg": drawing(9, 1, 3).jpeg(),
@@ -94,6 +101,7 @@ const likeness = (a, b) => {
 const problems = [];
 const totals = { small: 0, sharp: 0, webp: 0, sharpWebp: 0 };
 const originals = [];
+let compared = 0;
 const check = async (name, original) => {
   originals.push(original);
   writeFileSync(input, original);
@@ -118,8 +126,35 @@ const check = async (name, original) => {
     if (pixels.size !== before.size) problems.push(`${name}, ${kind}: ${pixels.size}`);
     else if (like < Math.min(wanted - 2.5, 38))
       problems.push(`${name}, ${kind}: ${like.toFixed(1)} dB, sharp ${wanted.toFixed(1)}`);
+    if (name.startsWith("large")) continue;
     totals[kind] += ours.length;
     totals[kind === "small" ? "sharp" : "sharpWebp"] += theirs[kind].length;
+  }
+  // The same image with less pixels, and a smaller file
+  const { autoOrient } = await sharp(original).metadata();
+  for (const size of [480, 800, 1200]) {
+    const ours = readFileSync(`${webp}-${size}`);
+    if (!ours.length) {
+      if (name.startsWith("large") && name !== "large-flat.png" && size <= autoOrient.width * 0.8)
+        problems.push(`${name}: none of ${size}`);
+      continue;
+    }
+    const exact = await upright.clone().resize(size).png().toBuffer();
+    const [pixels, wanted] = [await pixelsOf(ours), await pixelsOf(exact)];
+    const reference = await pixelsOf(
+      await sharp(exact).webp({ quality: 75, effort: 6 }).toBuffer(),
+    );
+    if (size > autoOrient.width * 0.8) problems.push(`${name}: ${size} of ${autoOrient.width}`);
+    if (ours.length > readFileSync(webp).length * 0.9) problems.push(`${name}: ${size} is no use`);
+    const [w, h] = [pixels.size, wanted.size].map((text) => text.split("x").map(Number));
+    if (w[0] !== size || Math.abs(w[1] - h[1]) > 1) {
+      problems.push(`${name}: ${pixels.size} for ${wanted.size}`);
+    } else if (w[1] === h[1]) {
+      const [like, theirs] = [likeness(wanted, pixels), likeness(wanted, reference)];
+      if (like < Math.min(theirs - 3, 36))
+        problems.push(`${name}, ${size}: ${like.toFixed(1)} dB, sharp ${theirs.toFixed(1)}`);
+    }
+    compared++;
   }
 };
 for (const [name, image] of Object.entries(cases)) await check(name, await image.toBuffer());
@@ -138,7 +173,7 @@ for (const file of files) await check(basename(file), readFileSync(file));
 if (totals.small > totals.sharp * 1.2 || totals.webp > totals.sharpWebp * 1.1)
   problems.push("larger than sharp's");
 console.log(
-  `${originals.length} images: ${totals.small} bytes (sharp ${totals.sharp}), WebP ${totals.webp} (${totals.sharpWebp})`,
+  `${originals.length} images and ${compared} smaller sizes: ${totals.small} bytes (sharp ${totals.sharp}), WebP ${totals.webp} (${totals.sharpWebp})`,
 );
 
 const random = (n) => Math.floor(Math.random() * n);
