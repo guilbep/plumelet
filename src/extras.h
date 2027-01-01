@@ -49,6 +49,7 @@ static void write_changed(const char *path, Str content) {
 static List extras;
 static void write_extra(const char *path, Str content) {
   write_changed(path, content);
+  find_linked(str(path), content);
   push(&extras, str(path));
 }
 

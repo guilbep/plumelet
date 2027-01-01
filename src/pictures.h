@@ -18,6 +18,7 @@ typedef struct {
   int has_own_webp;      // made by hand
   int made;              // 1: now, 2: it was broken
   int waits;             // as it is, until a build that is not for dev
+  int is_linked;         // of those next to pages: one has it
   size_t before, after;
 } Picture;
 
@@ -43,9 +44,28 @@ static void keep(Str path, Str content) {
   if (rename(unfinished.p, path.p)) fail("%s: %s", path.p, strerror(errno));
 }
 
+static const char *source_of(Picture *p) {
+  return starts(p->name, S(BESIDE)) ? text("src/%.*s", ARG(from(p->name, 6))).p : text("src/assets/images/%.*s", ARG(p->name)).p;
+}
+static Str cache_of(Str hash, long long size) { return text(CACHE "/%.*s-%lld-" IMAGES_VERSION, ARG(hash), size); }
+static Str cached_as(Picture *p) { // the hash is in its path
+  size_t n = p->path.n - extension_of(p->path).n;
+  return cache_of((Str){p->path.p + n - 8, 8}, p->size);
+}
+
+// What goes to dist/ for one that was made before
+static void read_picture(Picture *p, int is_webp, Buf *b) {
+  if (is_webp) {
+    if (!read_into(b, text("%.*s.webp", ARG(cached_as(p))).p, 0)) fail("%s is gone", CACHE);
+  } else if (!p->shrinks || p->waits || !read_into(b, cached_as(p).p, 0) || !b->n) {
+    if (!read_into(b, source_of(p), 0)) fail("%s is gone", source_of(p));
+  }
+}
+
 static void make_picture(Picture *p) {
   Buf original = {0}, small = {0}, webp = {0};
-  const char *source = starts(p->name, S(BESIDE)) ? text("src/%.*s", ARG(from(p->name, 6))).p : text("src/assets/images/%.*s", ARG(p->name)).p;
+  int is_beside = starts(p->name, S(BESIDE));
+  const char *source = source_of(p);
   if (!read_into(&original, source, 0)) fail("%s is gone", source);
   Str hash = short_hash(as_str(original)), extension = extension_of(p->file);
   Str base = {p->file.p, p->file.n - extension.n};
@@ -54,7 +74,7 @@ static void make_picture(Picture *p) {
   Str result = as_str(original);
 #ifndef NO_IMAGES
   if (p->shrinks) {
-    Str cached = text(CACHE "/%.*s-%zu-" IMAGES_VERSION, ARG(hash), original.n), cached_webp = text("%.*s.webp", ARG(cached));
+    Str cached = cache_of(hash, original.n), cached_webp = text("%.*s.webp", ARG(cached));
     // The WebP comes last: with it, both are there. An empty one stands for "no use".
     int is_cached = read_into(&webp, cached_webp.p, 0) && read_into(&small, cached.p, 0);
     if (!is_cached && is_dev) {
@@ -73,8 +93,10 @@ static void make_picture(Picture *p) {
     p->before = original.n, p->after = webp.n ? webp.n : result.n;
   }
 #endif
-  write_file(text("dist%.*s", ARG(p->path)).p, result);
-  if (p->webp.n) write_file(text("dist%.*s", ARG(p->webp)).p, as_str(webp));
+  // Next to pages: only what is online already. Others when a page has them: linked.h
+  const char *output = text("dist%.*s", ARG(p->path)).p, *output_webp = text("dist%.*s", ARG(p->webp)).p;
+  if (!is_beside || modified(output)) write_file(output, result);
+  if (p->webp.n && (!is_beside || modified(output_webp))) write_file(output_webp, as_str(webp));
   free(original.p), free(small.p), free(webp.p);
 }
 
@@ -191,7 +213,10 @@ static void make_images(int threads) {
       const char *tab = memchr(line.p, '\t', line.n);
       if (tab) {
         Str path = {line.p, tab - line.p}, webp = from(line, tab + 1 - line.p);
-        if (modified(text("dist%.*s", ARG(path)).p) && (!webp.n || modified(text("dist%.*s", ARG(webp)).p))) p->path = path, p->webp = webp;
+        p->path = path, p->webp = webp;
+        int is_there = modified(text("dist%.*s", ARG(path)).p) && (!webp.n || modified(text("dist%.*s", ARG(webp)).p));
+        if (!is_there && starts(p->name, S(BESIDE))) is_there = !p->shrinks || p->waits || modified(text("%.*s.webp", ARG(cached_as(p))).p);
+        if (!is_there) p->path = p->webp = (Str){0};
       }
     }
     if (!p->path.n) to_make++, slow += p->shrinks, p->waits = 0;

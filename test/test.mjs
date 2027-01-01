@@ -230,6 +230,53 @@ test("a partial at a place in the body, the section, and \\u in JSON", () => {
   assert.match(page("en/guide/one.html"), /^<p>no place<\/p> \|.*\|guide\|/);
 });
 
+test("of the files next to pages, only those that a page has go online", () => {
+  const { dir, page, edit } = site({
+    "src/layouts/main.html": '{{ raw body }}<img src="/logo.svg">',
+    "src/layouts/other.html": "{{ raw body }}{{ raw inline /pages/in.svg }}",
+    "src/pages/logo.svg": "<svg>logo</svg>",
+    "src/pages/in.svg": "<svg>inline</svg>",
+    "src/pages/private.pdf": "private",
+    "src/pages/a/my file (1) & 'x'.pdf": "named",
+    "src/pages/a/one.md": "[x](<my file (1) & 'x'.pdf>)\n",
+    "src/pages/a/two.md": "text\n",
+    "src/pages/b.html": '{{ layout main }}<a href="{{ asset /pages/a/t.csv }}">t</a>',
+    "src/pages/a/t.csv": "1,2",
+    "src/pages/other.md": "---\nlayout: other\n---\ntext\n",
+  });
+  const online = () =>
+    files(join(dir, "dist/assets/images")).map((name) => name.replace(/\.\w{8}\./, "."));
+  const all = ["logo.svg", "my file (1) & 'x'.pdf", "t.csv"];
+  const first = build(dir);
+  assert.equal(first.status, 0, first.out);
+  assert.match(first.out, /^2 files next to pages stay offline.*: in.svg, private.pdf$/m);
+  assert.deepEqual(online(), all);
+  assert.match(page("en/other.html"), /<svg>inline<\/svg>/);
+  assert.doesNotMatch(build(dir).out, /offline|problem/);
+
+  // A page that changes decides for itself alone
+  edit({ "src/pages/a/two.md": "[p](../private.pdf)\n" });
+  assert.match(build(dir).out, /^2 pages made/m);
+  assert.deepEqual(online(), [...all, "private.pdf"].sort());
+  edit({ "src/pages/a/one.md": "no link\n" });
+  assert.match(build(dir).out, /my file/);
+  assert.deepEqual(online(), ["logo.svg", "private.pdf", "t.csv"]);
+  edit({ "src/pages/a/two.md": "---\nlayout: other\n---\n" });
+  build(dir);
+  assert.deepEqual(online(), ["logo.svg", "t.csv"], "the others still have the layout's");
+
+  // What is lost comes back, and what should not be there goes
+  rmSync(join(dir, "dist/assets/images"), { recursive: true });
+  build(dir);
+  assert.deepEqual(online(), ["logo.svg", "t.csv"]);
+  rmSync(join(dir, ".plumelet/linked"));
+  build(dir);
+  assert.deepEqual(online(), ["logo.svg", "t.csv"]);
+  edit({ "src/pages/logo.svg": "<svg>new</svg>" });
+  build(dir);
+  assert.deepEqual(online(), ["logo.svg", "t.csv"]);
+});
+
 test("line ends of Windows", () => {
   const text =
     "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
