@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/test.mjs",
-    "lint": "oxlint --deny-warnings src test && oxfmt --check src/*.mjs test/*.mjs"
+    "lint": "oxlint --deny-warnings src test bench && oxfmt --check src/*.mjs test/*.mjs bench/*.mjs"
   },
   "devDependencies": {
     "oxfmt": "0.84.0",
