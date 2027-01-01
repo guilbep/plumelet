@@ -292,7 +292,7 @@ static void look_at_page(void *unused, size_t i) {
   for (int l = 0; l < locale_count; l++) {
     if (!page->file[l].n || !page->path[l].n) continue;
     if (as_before(S("src/pages/"), page->file[l])) continue;
-    Look look = look_at_source(i, l);
+    Look look = look_at_source(i, l, NULL);
     changed |= look.stamp != stamps_before[i * locale_count + l];
     if (look.time > newest) newest = look.time;
   }
@@ -341,7 +341,7 @@ static void compare_with_last(void) {
     remake = state_changed = 1;
     List names = {0};
     Str now = page_list();
-    for (Str s = now; s.n;) {
+    for (Str s = old.n ? now : S(""); s.n;) {
       Str line = next_line(&s);
       take_stamp(&line), push(&names, output_in(line));
     }
