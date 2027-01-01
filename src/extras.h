@@ -245,18 +245,20 @@ static Str output_in(Str line) {
   return *line.p != '=' && arrow ? (Str){line.p + 2, arrow - line.p - 2} : S("");
 }
 
+static pthread_mutex_t look_lock = PTHREAD_MUTEX_INITIALIZER;
 static void look_at_page(void *unused, size_t i) {
   (void)unused;
   Page *page = &pages[i];
   int64_t newest = 0;
+  int changed = 0;
   for (int l = 0; l < locale_count; l++) {
     if (!page->file[l].n || !page->path[l].n) continue;
-    uint64_t stamp = stamp_of(GLUE(S("src/pages/"), page->file[l]).p, &newest);
-    if (stamp != stamps_before[i * locale_count + l]) __atomic_store_n(&listed_changed, 1, __ATOMIC_RELAXED);
+    changed |= stamp_of(GLUE(S("src/pages/"), page->file[l]).p, &newest) != stamps_before[i * locale_count + l];
   }
-  for (int64_t was = __atomic_load_n(&newest_page, __ATOMIC_RELAXED); newest > was;) {
-    if (__atomic_compare_exchange_n(&newest_page, &was, newest, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
-  }
+  pthread_mutex_lock(&look_lock);
+  listed_changed |= changed;
+  if (newest > newest_page) newest_page = newest;
+  pthread_mutex_unlock(&look_lock);
 }
 
 // All pages are made again when one was added, renamed or removed: links to it

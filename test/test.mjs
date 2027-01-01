@@ -156,7 +156,8 @@ test("old stylesheets and scripts go, and those that did not change are not read
     "src/assets/markdown/a.md": "# A\n",
     "src/layouts/main.html": "{{ raw inline /assets/styles/site.css }}|{{ asset /assets/js/a.js }}",
   });
-  const assets = () => files(join(dir, "dist/assets")).map((name) => name.replace(/\.\w{8}\./, ".#."));
+  const assets = () =>
+    files(join(dir, "dist/assets")).map((name) => name.replace(/\.\w{8}\./, ".#."));
   const all = ["js/a.#.js", "markdown/a.#.md", "styles/site.#.css"];
   build(dir);
   assert.deepEqual(assets(), all);
@@ -190,7 +191,8 @@ test("a stylesheet may import one from elsewhere", () => {
 });
 
 test("line ends of Windows", () => {
-  const text = "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
+  const text =
+    "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
   const { dir, page } = site({
     "src/pages/posts/a.md": text,
     "src/pages/posts/b.md": text.replaceAll("\n", "\r\n"),

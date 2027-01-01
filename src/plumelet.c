@@ -64,10 +64,10 @@ static int processors(void) {
   long n = sysconf(_SC_NPROCESSORS_ONLN);
   return n < 1 ? 1 : n > THREADS ? THREADS : (int)n;
 }
-typedef struct { void (*each)(void *, size_t); void *with; size_t count, next; } Work;
+typedef struct { void (*each)(void *, size_t); void *with; size_t count; int next; } Work;
 static void *do_work(void *arg) {
   Work *work = arg;
-  for (size_t at; (at = __atomic_fetch_add(&work->next, 32, __ATOMIC_RELAXED)) < work->count;) {
+  for (size_t at; (at = (size_t)NEXT(work->next) * 32) < work->count;) {
     for (size_t i = at; i < at + 32 && i < work->count; i++) work->each(work->with, i);
   }
   return NULL;
