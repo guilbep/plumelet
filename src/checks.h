@@ -25,7 +25,9 @@ static int report(Worker *workers, int count) {
     for (size_t i = 0; i < workers[w].links.count; i++) push(&links, workers[w].links.items[i]);
   }
   if (links.count) qsort(links.items, links.count / 3, 3 * sizeof(Str), by_link);
-  List problems = untranslated;
+  List problems = {0};
+  for (size_t i = 0; i < untranslated.list.count; i++) push(&problems, GLUE(untranslated.list.items[i], untranslated_in.items[i]));
+  sort_texts(&problems);
   for (size_t i = 0; i < links.count;) {
     Str *link = &links.items[i];
     int more = 0;

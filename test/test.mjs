@@ -220,6 +220,78 @@ test("a page can be a template in one language, and Markdown in another", () => 
   assert.match(build(both.dir).out, /about.md: there is a .md and a .html for this page/);
 });
 
+test("what a build made that did not end goes with its page too", () => {
+  const { dir, page, edit } = site({ "src/pages/b.md": "# B\n" });
+  build(dir);
+  edit({ "src/pages/c.md": "# C\n", "src/pages/z.html": "{{ nothing }}" });
+  assert.equal(build(dir).status, 1);
+  assert.match(page("en/b.html"), /B/);
+  for (const name of ["b.md", "c.md", "z.html"]) rmSync(join(dir, "src/pages", name));
+  assert.equal(build(dir).status, 0);
+  for (const name of ["b", "c"]) assert.ok(!existsSync(join(dir, `dist/en/${name}.html`)), name);
+  assert.deepEqual(readdirSync(join(dir, ".plumelet")).sort(), [
+    "assets",
+    "extras",
+    "images",
+    "pages",
+  ]);
+});
+
+test("templates share a layout, but not what depends on their title", () => {
+  const { dir, page, edit } = site({
+    "src/pages/x.html": "{{ layout main }}{{ title = t hello name='x' }}<p>x</p>",
+    "src/pages/y.html": "{{ layout main }}{{ title = page.key }}<p>y</p>",
+    "src/layouts/main.html": "<title>{{ title }}</title>{{ raw body }}<i>{{ page.key }}</i>",
+  });
+  build(dir);
+  assert.equal(page("en/x.html"), "<title>Hello x</title><p>x</p><i>x</i>");
+  assert.equal(page("fr/y.html"), "<title>y</title><p>y</p><i>y</i>");
+  edit({
+    "src/pages/y.html": "{{ layout main }}<p>y</p>",
+    "src/pages/about.md": "---\nlayout: other\n---\n",
+    "src/layouts/other.html": "{{ raw body }}",
+    "src/layouts/main.html":
+      "{{ if title == 'Hello x' }}{{ t hello name=title }}{{ end }}{{ if title == 'z' }}{{ t nope }}{{ include nope }}{{ end }}{{ body }}",
+  });
+  assert.doesNotMatch(build(dir).out, /problem/);
+  assert.equal(page("en/x.html"), "Hello Hello x<p>x</p>");
+  assert.equal(page("en/y.html"), "<p>y</p>");
+});
+
+test("many translations, and many folders", () => {
+  const texts = { 'q"\\é\n': "a\tb", "a.b": "no" };
+  const files = {
+    "src/layouts/main.html": "{{ raw body }}{{ t many.k77 }}{{ t many.99 }}{{ t a.b }}",
+  };
+  for (let i = 0; i < 100; i++) texts[`k${i}`] = `text ${i}`;
+  for (let i = 0; i < 600; i++) files[`src/pages/${i % 7}/${i % 50}/p${i}.md`] = `# P${i}\n`;
+  const data = JSON.stringify({ many: texts, a: { b: "yes" } });
+  // The first of a name counts
+  files["src/data/en.json"] = files["src/data/fr.json"] = data.replace(
+    '"k0"',
+    '"k77":"first","k0"',
+  );
+  const { dir, page } = site(files);
+  assert.equal(made(build(dir)), 1202);
+  assert.match(page("en/3/17/p17.html"), /P17<\/h1> firstmany.99yes/);
+});
+
+test("sitemaps and the like are made again when they are gone, or others", () => {
+  const { dir, page, edit } = site({ "public/site.webmanifest": '{ "display": "browser" }' });
+  build(dir);
+  const first = ["sitemap-en.xml", "index.html", "en/404.html", "fr/site.webmanifest"].map(page);
+  assert.match(first[3], /browser/);
+  assert.equal(made(build(dir)), 0);
+  rmSync(join(dir, "dist/en/404.html"));
+  edit({ "dist/sitemap-en.xml": "other" });
+  assert.equal(made(build(dir)), 0);
+  assert.equal(page("sitemap-en.xml"), first[0]);
+  assert.equal(page("en/404.html"), first[2]);
+  edit({ "public/site.webmanifest": '{ "display": "fullscreen" }' });
+  build(dir);
+  assert.match(page("fr/site.webmanifest"), /fullscreen/);
+});
+
 test("many lists of many pages", () => {
   const posts = {};
   for (let i = 0; i < 1500; i++)
@@ -357,6 +429,13 @@ test("scripts lose comments and spare spaces, or stay as they are", () => {
   const [a, b] = page("en/about.html").split(" ");
   assert.equal(page(a), "const a=1;\nif(a){alert('x  y' + `z  ${a}`)}");
   assert.equal(page(b), "// one\nif (a) /b/.test(c)\n");
+});
+
+test("a value without quotes may be empty", { skip: !program.endsWith("-check") }, () => {
+  const { dir } = site({
+    "src/layouts/main.html": '<a href={{ page.x }}\n"y>\n\n{{ page.key }}\n\n</a>{{ raw body }}',
+  });
+  assert.equal(build(dir).status, 0); // it makes the pages both ways
 });
 
 test("a link with a quote too many is read once", { skip: !program.endsWith("-check") }, () => {
@@ -508,4 +587,9 @@ test("dev serves the site, and pages reload after a change", async () => {
   edit({ "src/pages/new/page.md": "# In a new folder\n" });
   assert.match((await events.read()).value, /^data: changed/);
   assert.match(await (await get("/en/new/page")).text(), /fixed.*In a new folder/);
+  // What is deleted in dist/ comes back with the next change
+  rmSync(join(dir, "dist/en/about.html"));
+  edit({ "src/pages/index.md": "# Home again\n" });
+  assert.match((await events.read()).value, /^data: changed/);
+  assert.equal((await get("/en/about")).status, 200);
 });

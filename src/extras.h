@@ -44,6 +44,15 @@ static void write_changed(const char *path, Str content) {
   write_file(path, content);
 }
 
+// What make_extras() made. They are made again when their own stamp is another
+// one, or one of them is: it has a line for each, as STATE.
+#define EXTRAS ".plumelet/extras"
+static List extras;
+static void write_extra(const char *path, Str content) {
+  write_changed(path, content);
+  push(&extras, str(path));
+}
+
 static void make_sitemaps(Str today) {
   Buf index = {0};
   add(&index, S("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"));
@@ -68,12 +77,12 @@ static void make_sitemaps(Str today) {
       add(&b, S("                </url>\n"));
     }
     add(&b, S("</urlset>\n"));
-    write_changed(text("dist/sitemap-%.*s.xml", ARG(locales[l])).p, as_str(b));
+    write_extra(text("dist/sitemap-%.*s.xml", ARG(locales[l])).p, as_str(b));
     add(&index, text("    <sitemap>\n    <loc>%.*s/sitemap-%.*s.xml</loc>\n    <lastmod>%.*s</lastmod>\n    </sitemap>\n", ARG(site_url),
                      ARG(locales[l]), ARG(today)));
   }
   add(&index, S("</sitemapindex>\n"));
-  write_changed("dist/sitemap-index.xml", as_str(index));
+  write_extra("dist/sitemap-index.xml", as_str(index));
 }
 
 // The folder of a language: the first part of its home page's path
@@ -103,19 +112,14 @@ static void make_own(const char *source, const char *output, Page *page, int l, 
   Program program = {0};
   Build b = {.locale = l, .file = "a built-in page", .title = {.kind = F_TITLE}, .body = constant(S(""))};
   TemplateIn in = {str(source), "a built-in page"};
-  pthread_mutex_lock(&layout_lock); // it may find missing translations
   work_out(&b, &program, read_nodes(&in, 0, NULL), NULL);
-  pthread_mutex_unlock(&layout_lock);
   Buf html = {0};
   run(&program, &(Now){.page = page, .l = l, .title = title, .fields = fields}, &html);
   char *small = alloc(html.n + 1);
-  write_changed(output, (Str){small, minify_html(as_str(html), small)});
+  write_extra(output, (Str){small, minify_html(as_str(html), small)});
 }
 
-static void make_extras(void) {
-  char today[16];
-  time_t now = time(NULL);
-  strftime(today, sizeof(today), "%Y-%m-%d", gmtime(&now));
+static void make_all_extras(const char *today) {
   if (wanted("sitemaps", 1)) make_sitemaps(str(today));
 
   Buf list = {0};
@@ -175,7 +179,7 @@ static void make_extras(void) {
       else add(&out, S("[{\"src\":\"/assets/images/favicon/android-chrome-192x192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\"},"
                        "{\"src\":\"/assets/images/favicon/android-chrome-384x384.png\",\"sizes\":\"384x384\",\"type\":\"image/png\"}]"));
       add(&out, S("}\n"));
-      write_changed(text("dist/%.*s/site.webmanifest", ARG(folder_of(l))).p, as_str(out));
+      write_extra(text("dist/%.*s/site.webmanifest", ARG(folder_of(l))).p, as_str(out));
     }
 #undef OWN
   }
@@ -188,6 +192,7 @@ static void make_extras(void) {
 //   + robots.txt\t0123456789abcdef    of public/: links to these are left alone
 
 #define STATE ".plumelet/pages"
+#define UNFINISHED ".plumelet/unfinished"
 
 static void add_stamp(Buf *b, char before, uint64_t stamp) {
   char hex[17] = {before};
@@ -217,7 +222,7 @@ static Str page_list(void) {
 }
 
 static Str next_line(Str *s) {
-  const char *end = memchr(s->p, '\n', s->n);
+  const char *end = s->n ? memchr(s->p, '\n', s->n) : NULL;
   Str line = {s->p, end ? (size_t)(end - s->p) : s->n};
   *s = from(*s, line.n + (end != NULL));
   return line;
@@ -245,6 +250,39 @@ static Str output_in(Str line) {
   return *line.p != '=' && arrow ? (Str){line.p + 2, arrow - line.p - 2} : S("");
 }
 
+// Whether the line begins like this, and goes past it
+static int goes_past(Str *line, Str s) {
+  if (!starts(*line, s)) return 0;
+  *line = from(*line, s.n);
+  return 1;
+}
+
+static void make_extras(void) {
+  char today[16];
+  time_t now = time(NULL);
+  strftime(today, sizeof(today), "%Y-%m-%d", gmtime(&now));
+  int64_t unused = 0;
+  uint64_t stamp = shared_stamp;
+  for (int l = 0; l < locale_count; l++) mix(&stamp, language_stamp[l]);
+  mix(&stamp, hash(str(today)));
+  mix(&stamp, stamp_of("public/site.webmanifest", &unused));
+  Buf old = {0};
+  read_into(&old, EXTRAS, 0);
+  Str rest = as_str(old), first = next_line(&rest);
+  int right = !make_all && !remake && take_stamp(&first) == stamp;
+  while (right && rest.n) {
+    Str line = next_line(&rest);
+    uint64_t was = take_stamp(&line);
+    right = was && was == stamp_of(zero_ended(line), &unused);
+  }
+  if (right) return;
+  make_all_extras(today);
+  Buf list = {0};
+  add_stamp(&list, '=', stamp), add_char(&list, '\n');
+  for (size_t i = 0; i < extras.count; i++) add(&list, extras.items[i]), add_stamp(&list, '\t', stamp_of(extras.items[i].p, &unused)), add_char(&list, '\n');
+  write_changed(EXTRAS, as_str(list));
+}
+
 static pthread_mutex_t look_lock = PTHREAD_MUTEX_INITIALIZER;
 static void look_at_page(void *unused, size_t i) {
   (void)unused;
@@ -253,6 +291,7 @@ static void look_at_page(void *unused, size_t i) {
   int changed = 0;
   for (int l = 0; l < locale_count; l++) {
     if (!page->file[l].n || !page->path[l].n) continue;
+    if (as_before(S("src/pages/"), page->file[l])) continue;
     changed |= stamp_of(GLUE(S("src/pages/"), page->file[l]).p, &newest) != stamps_before[i * locale_count + l];
   }
   pthread_mutex_lock(&look_lock);
@@ -275,28 +314,31 @@ static void compare_with_last(void) {
   Buf old = {0};
   struct stat dist;
   if (!read_into(&old, STATE, 0) || stat("dist", &dist)) make_all = 1; // there is nothing to compare with
-  Str now = page_list(), a = as_str(old), b = now;
-  Str first = a.n ? next_line(&a) : S("");
-  next_line(&b);
+  read_into(&old, UNFINISHED, 0);
+  Str a = as_str(old), first = a.n ? next_line(&a) : S("");
   for (int l = locale_count - 1; l >= 0; l--) remake_language[l] = take_stamp(&first) != language_stamp[l], state_changed |= remake_language[l];
   if (take_stamp(&first) != shared_stamp || !same(first, S("="))) remake = state_changed = 1;
 
+  // The same lines as page_list() would make, but for the stamps?
   int changed = make_all;
   char *lists = alloc(each + 1);
-  size_t page = 0, file = 0;
-  while (!changed && a.n && b.n) {
-    Str x = next_line(&a), y = next_line(&b);
-    uint64_t stamp = take_stamp(&x);
-    take_stamp(&y);
-    changed = !x.n || !same(from(x, 1), from(y, 1));
-    if (changed) break;
-    if (*y.p == '+') { public_before[file++] = stamp; continue; }
-    while (!pages[page / locale_count].file[page % locale_count].n || !pages[page / locale_count].path[page % locale_count].n) page++;
-    lists[page] = *x.p == 'L', stamps_before[page++] = stamp;
+  for (size_t i = 0; i < each && !changed; i++) {
+    if (!outputs[i].n) continue;
+    Str line = next_line(&a);
+    uint64_t stamp = take_stamp(&line);
+    lists[i] = line.n && *line.p == 'L', stamps_before[i] = stamp;
+    changed = !(goes_past(&line, S("L ")) || goes_past(&line, S("- "))) || !goes_past(&line, outputs[i]) || !goes_past(&line, S(" < ")) ||
+              !same(line, pages[i / locale_count].file[i % locale_count]);
   }
-  if (changed || a.n || b.n) {
+  for (size_t i = 0; i < public_files.count && !changed; i++) {
+    Str line = next_line(&a);
+    public_before[i] = take_stamp(&line);
+    changed = !goes_past(&line, S("+ ")) || !same(line, public_files.items[i]);
+  }
+  if (changed || a.n) {
     remake = state_changed = 1;
     List names = {0};
+    Str now = page_list();
     for (Str s = now; s.n;) {
       Str line = next_line(&s);
       take_stamp(&line), push(&names, output_in(line));
@@ -311,10 +353,11 @@ static void compare_with_last(void) {
       if (names.count && bsearch(&path, names.items, names.count, sizeof(Str), by_text)) continue;
       if (!unlink(zero_ended(path))) printf("removed %.*s\n", ARG(path));
     }
+    write_file(UNFINISHED, now), unlink(STATE); // until this build is done
     return;
   }
   // The same pages: which of them list others, and so change with them
   int some = 0;
   for (size_t i = 0; i < each; i++) some |= pages[i / locale_count].lists[i % locale_count] = lists[i];
-  if (some) in_parallel(page_count, look_at_page, NULL);
+  if (some) in_parallel(page_count, 32, look_at_page, NULL);
 }

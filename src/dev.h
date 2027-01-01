@@ -159,7 +159,12 @@ static void answer(Connection *c) { // c->request is complete
 }
 
 static int build(void), changed(void);
+static int can_tell; // whether changes come with the name of the file, for all files
 static void watch_all(void);
+static int is_told(const char *folder) { // whether something in it changed, or may have
+  for (size_t i = 0; i < told.list.count; i++) if (starts(told.list.items[i], str(folder))) return 1;
+  return !all_told;
+}
 
 // The files of public/ have no hash in their name: a page does not show that
 // they changed
@@ -167,7 +172,9 @@ static uint64_t dates_in(const char *folder) {
   uint64_t all = 0;
   List list = sorted_files(folder, 1);
   for (size_t i = 0; i < list.count; i++) {
-    all = (all ^ hash(list.items[i])) * 1099511628211u + (uint64_t)modified(GLUE(str(folder), S("/"), list.items[i]).p);
+    Str path = text("%s/%.*s", folder, ARG(list.items[i]));
+    all = (all ^ hash(list.items[i])) * 1099511628211u + (uint64_t)modified(path.p);
+    free((char *)path.p);
   }
   free(list.items);
   return all;
@@ -198,7 +205,7 @@ static void build_apart(int again) { // again: it may be tried once more
   waitpid(child, &status, 0);
   if (status && again) { // an editor may be in the middle of its steps
     usleep(20000);
-    if (changed()) return free(errors.p), watch_all(), build_apart(1);
+    if (changed()) return free(errors.p), build_apart(1);
   }
   fwrite(errors.p, 1, errors.n, stderr);
   free((char *)build_error.p);
@@ -207,7 +214,13 @@ static void build_apart(int again) { // again: it may be tried once more
   else free(errors.p);
   static uint64_t public_files;
   uint64_t before = public_files;
-  public_files = dates_in("public");
+  if (is_told("public/")) public_files = dates_in("public");
+  // What is told from here on is since this build
+  state_stamp = stamp_of(STATE, &(int64_t){0});
+  all_told = !status && can_tell;
+  for (size_t i = 0; i < told.list.count; i++) free((char *)told.list.items[i].p);
+  told = (Names){.list = {told.list.items, 0, told.list.room}, .at = told.at, .room = told.room};
+  if (told.room) memset(told.at, 0, told.room * sizeof(*told.at));
   Str event = status ? build_error : before == public_files ? S("changed") : S("reload");
   for (int i = 0; i < CONNECTIONS; i++) {
     if (connections[i].fd >= 0 && connections[i].listens) send_event(connections[i].fd, event);
@@ -218,39 +231,69 @@ static void build_apart(int again) { // again: it may be tried once more
 
 #if defined(__linux__) && !defined(POLL_FILES)
 static int watcher = -1, root_watch;
-static void watch(Str folder) {
-  if (inotify_add_watch(watcher, folder.p, IN_CLOSE_WRITE | IN_MOVE | IN_DELETE | IN_CREATE | IN_ONLYDIR) < 0) return;
+static char **watched; // the folder of each watch
+static int watched_room;
+#define CHANGES (IN_CLOSE_WRITE | IN_MOVE | IN_DELETE | IN_CREATE | IN_ONLYDIR)
+static void watch(Str folder, uint32_t changes) {
+  int id = inotify_add_watch(watcher, folder.p, changes);
+  if (id < 0) { if (errno == ENOSPC) can_tell = 0; return; } // more folders than the system allows
+  if (id >= watched_room) {
+    watched = realloc(watched, (id + 64) * 2 * sizeof(*watched));
+    memset(watched + watched_room, 0, ((id + 64) * 2 - watched_room) * sizeof(*watched));
+    watched_room = (id + 64) * 2;
+  }
+  free(watched[id]);
+  watched[id] = strdup(folder.p);
   DIR *d = opendir(folder.p);
   if (!d) return;
   for (struct dirent *e; (e = readdir(d));) {
     if (e->d_name[0] == '.' || (e->d_type != DT_DIR && e->d_type != DT_LNK && e->d_type != DT_UNKNOWN)) continue;
     char *path;
     if (asprintf(&path, "%.*s/%s", ARG(folder), e->d_name) < 0) break;
-    watch(str(path));
+    // A link to a file: nobody tells when that one changes
+    struct stat s;
+    if (e->d_type != DT_DIR && !lstat(path, &s) && S_ISLNK(s.st_mode) && (stat(path, &s) || !S_ISDIR(s.st_mode))) can_tell = 0;
+    watch(str(path), changes);
     free(path);
   }
   closedir(d);
 }
-static void watch_all(void) { // again after each change: there may be new folders
+static void watch_all(void) { // again when there may be other folders
   if (watcher < 0) {
     watcher = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    root_watch = inotify_add_watch(watcher, ".", IN_CLOSE_WRITE | IN_MOVE | IN_DELETE);
+    root_watch = inotify_add_watch(watcher, ".", IN_CLOSE_WRITE | IN_MOVE | IN_DELETE | IN_CREATE);
   }
-  watch(S("src"));
-  watch(S("public"));
+  can_tell = 1;
+  watch(S("src"), CHANGES);
+  watch(S("public"), CHANGES);
+  watch(S("dist"), IN_MOVED_FROM | IN_DELETE | IN_CREATE | IN_ONLYDIR); // what is deleted there is made again
 }
 static int changed(void) {
   _Alignas(struct inotify_event) char buffer[16384];
-  int some = 0;
+  int some = 0, folders = 0;
   for (ssize_t n; (n = read(watcher, buffer, sizeof(buffer))) > 0;) {
     for (char *p = buffer; p < buffer + n;) {
       struct inotify_event *event = (void *)p;
       p += sizeof(*event) + event->len;
-      // Next to src/ only these: dist/ is there too
-      if (event->wd != root_watch) some = 1;
-      else if (event->len && (!strcmp(event->name, "routes.config.json") || !strcmp(event->name, "site.json"))) some = 1;
+      const char *folder = event->wd >= 0 && event->wd < watched_room ? watched[event->wd] : NULL, *name = event->len ? event->name : "";
+      if (event->wd == root_watch) { // next to src/ only these: dist/ is there too
+        if (event->mask != IN_CREATE) some |= !strcmp(name, "routes.config.json") || !strcmp(name, "site.json"); // it gets its text next
+        folders |= (event->mask & IN_ISDIR) != 0;
+      } else if (folder && (!strcmp(folder, "dist") || !strncmp(folder, "dist/", 5))) {
+        folders |= (event->mask & IN_ISDIR) != 0;
+        if (event->mask & (IN_MOVED_FROM | IN_DELETE)) all_told = 0;
+      } else {
+        some = 1;
+        Str path = text("%s/%s", folder ? folder : "", name);
+        struct stat s;
+        // Too many at once, a folder, or a link, which may be one to a folder
+        if (!folder || !*name || event->mask & IN_ISDIR || (!lstat(path.p, &s) && !S_ISREG(s.st_mode))) folders = 1;
+        else if (found_in(&told, path) < 0) { add_name(&told, path); continue; }
+        free((char *)path.p);
+      }
     }
   }
+  if (folders) all_told = 0, watch_all();
   return some;
 }
 #define PAUSE -1
@@ -297,7 +340,6 @@ static int serve(int port) { // -1: the first free one from 5173, or 4173
     if (!is_preview && (ready == 0 || polls[1].revents) && changed()) {
       // Some save in several steps: until it is quiet for a moment
       do usleep(1000); while (changed());
-      watch_all();
       build_apart(1);
     }
     if (polls[0].revents) {
