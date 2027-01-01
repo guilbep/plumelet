@@ -2,7 +2,6 @@
 // manifests, the redirect to a visitor's language. Included by plumelet.c.
 #include "pages.h"
 
-static Json *settings;
 static int wanted(const char *name, int otherwise) { // a yes or no in site.json
   Json *value = get(settings, str(name));
   return value ? !is(value, "false") : otherwise;
@@ -219,13 +218,6 @@ static Str page_list(void) {
     add(&list, S("+ ")), add(&list, public_files.items[i]), add_stamp(&list, '\t', public_stamps[i]), add_char(&list, '\n');
   }
   return as_str(list);
-}
-
-static Str next_line(Str *s) {
-  const char *end = s->n ? memchr(s->p, '\n', s->n) : NULL;
-  Str line = {s->p, end ? (size_t)(end - s->p) : s->n};
-  *s = from(*s, line.n + (end != NULL));
-  return line;
 }
 
 // Takes the stamp from the end of a line; 0: it has none

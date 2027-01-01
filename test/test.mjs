@@ -415,6 +415,215 @@ test("images in Markdown are the ones with a hash, each from its own folder", ()
   assert.equal(page(again[2].slice(1)), "<svg>new</svg>");
 });
 
+const docs = {
+  "routes.config.json": JSON.stringify({
+    basePath: { en: "", fr: "/fr" },
+    routes: [
+      { key: "index", path: { en: "/", fr: "/" }, title: { en: "Home", fr: "Accueil" } },
+      {
+        section: { en: "Guide & more", fr: "Guide" },
+        pages: [
+          { key: "First steps", title: "First" },
+          {
+            section: "Deeper",
+            pages: [
+              { key: "in/one", title: "One" },
+              { key: "in/two", title: "Two" },
+            ],
+          },
+          { key: "last", title: "Last" },
+        ],
+      },
+      { key: "about", path: "/about", title: "About" },
+    ],
+  }),
+  "src/pages/index.md": "# Hello",
+  "src/pages/First steps.md": "# First",
+  "src/pages/in/one.md": "# One",
+  "src/pages/in/two.md": "# Two",
+  "src/pages/last.md": "# Last",
+  "src/pages/alone.md": "# Alone",
+};
+
+test("the navigation is sections, groups, and what is next", () => {
+  const { dir, page } = site({
+    ...docs,
+    "src/layouts/main.html": `<p>{{ each tab in tabs }}[{{ tab.title }} {{ tab.path }}{{ if tab.title == nav.tab }} here{{ end }}]{{ end }}</p>
+      <p>{{ if nav.section }}{{ each item in menu }}{{ if item.section == nav.section }}{{ if item.starts }}({{ item.starts }}){{ end }}{{ item.title }}{{ if item.key == page.key }}*{{ end }};{{ end }}{{ end }}{{ end }}</p>
+      <p>{{ nav.section }}|{{ nav.group }}|{{ nav.title }}</p>
+      {{ if nav.previous.path }}<a href="{{ nav.previous.path }}">{{ nav.previous.title }}</a>{{ end }}
+      {{ if nav.next.path }}<a href="{{ nav.next.path }}">{{ nav.next.title }}</a>{{ end }}{{ raw body }}`,
+  });
+  assert.doesNotMatch(build(dir).out, /problem/);
+  if (program.endsWith("-check")) assert.match(build(dir, "--all").out, /14 of them by a plan/);
+  const two = page("in/two.html");
+  assert.match(two, /\[Home \/\]\[Guide &amp; more \/First%20steps here\]\[About \/about\]/);
+  assert.match(two, /<p>First;\(Deeper\)One;Two\*;Last;<\/p>/);
+  assert.match(two, /<p>Guide &amp; more\|Deeper\|Two<\/p>/);
+  assert.match(two, /<a href="\/in\/one">One<\/a> <a href="\/last">Last<\/a>/);
+  assert.match(page("in/one.html"), /<a href="\/First%20steps">First<\/a>/);
+  assert.match(
+    page("index.html"),
+    /\[Home \/ here\].*<p><\/p> <p>\|\|Home<\/p> <a href="\/First%20steps">/,
+  );
+  assert.match(page("about.html"), /\[About \/about here\].*<a href="\/last">Last<\/a> <h1/);
+  assert.match(page("alone.html"), /<p><\/p> <p>\|\|<\/p> <h1/);
+  assert.match(page("fr/in/two.html"), /\[Accueil \/fr\/\]\[Guide \/fr\/First%20steps here\]/);
+});
+
+test("toc links to the headings, in lists of their level", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html":
+      "<nav>{{ if toc }}<b>On this page</b>{{ raw toc }}{{ end }}</nav>{{ raw body }}",
+    "src/pages/about.md":
+      "# Title\n\n### Deep\n\n## A `b` [c](/en/x)  d & e\n\n### One\n\n### Two\n\n## Last\n\n> ## In a quote\n",
+    "src/pages/x.md": "text",
+  });
+  build(dir);
+  assert.match(
+    page("en/about.html"),
+    /<nav><b>On this page<\/b><ul><li><a href="#deep">Deep<\/a><\/li><li><a href="#a-b-c--d--e">A <code>b<\/code> c d &amp; e<\/a><ul><li><a href="#one">One<\/a><\/li><li><a href="#two">Two<\/a><\/li><\/ul><\/li><li><a href="#last">Last<\/a><\/li><li><a href="#in-a-quote">In a quote<\/a><\/li><\/ul><\/nav>/,
+  );
+  assert.match(page("en/x.html"), /<nav><\/nav>/);
+});
+
+test("notes are HTML around Markdown", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/about.md": [
+      '!!! warning "Old & <new>"',
+      "",
+      "    Some *text*",
+      "",
+      "    ```sh",
+      "    !!! note",
+      "    ```",
+      "",
+      "    ??? question",
+      "",
+      "        - inner",
+      "after",
+      "",
+      '???+ tip ""',
+      "    open",
+      "",
+      "- item",
+      "",
+      "    !!! info",
+      "        in a list",
+      "",
+      "> [!NOTE]",
+      "> **said**",
+      ">",
+      "> - so",
+      "",
+      "> [!other]",
+      "",
+      "!!!not a note",
+      "",
+      "```",
+      "!!! note",
+      "```",
+    ].join("\n"),
+  });
+  build(dir);
+  const html = page("en/about.html");
+  for (const part of [
+    /<div class="admonition warning"> <p class="admonition-title">Old &amp; &lt;new&gt;<\/p> <p>Some <em>text<\/em><\/p> <pre><code class="language-sh">!!! note\n<\/code><\/pre> <details class="admonition question"> <summary>Question<\/summary> <ul> <li>inner<\/li> <\/ul> <\/details> <\/div> <p>after<\/p>/,
+    /<details class="admonition tip" open> <summary><\/summary> <p>open<\/p> <\/details>/,
+    /<li> ?<p>item<\/p> <div class="admonition info"> <p class="admonition-title">Info<\/p> <p>in a list<\/p> <\/div> ?<\/li>/,
+    /<div class="admonition note"> <p class="admonition-title">Note<\/p> <p><strong>said<\/strong><\/p> <ul> <li>so<\/li> <\/ul> <\/div>/,
+    /<blockquote> <p>\[!other\]<\/p> <\/blockquote> <p>!!!not a note<\/p> <pre><code>!!! note\n<\/code><\/pre>/,
+  ])
+    assert.match(html, part);
+});
+
+test("the search index has each page, and only reads those that changed", () => {
+  const { dir, page, edit } = site({
+    ...docs,
+    "site.json": '{"search":true}',
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/in/one.md":
+      'before\n\n# One\n\nA <b>b</b>old `c` &lt;d&gt;\n\n- x\n- y\n\n## "Two"\n\nend',
+  });
+  build(dir);
+  const read = (l = "en") => JSON.parse(page(`search-${l}.json`));
+  assert.equal(read().length, 7);
+  assert.deepEqual(
+    read().find(({ path }) => path === "/in/one"),
+    {
+      path: "/in/one",
+      title: "One",
+      section: "Guide & more",
+      group: "Deeper",
+      parts: [
+        ["", "", "before"],
+        ["one", "One", "A bold c <d> x y"],
+        ["two", '"Two"', "end"],
+      ],
+    },
+  );
+  assert.equal(read("fr")[1].section, "Guide");
+  edit({ "src/pages/in/two.md": "# Two\n\nnew" });
+  assert.match(build(dir).out, /2 pages made/);
+  const now = page("search-en.json");
+  assert.match(now, /"new"/);
+  build(dir, "--all");
+  assert.equal(page("search-en.json"), now);
+  rmSync(join(dir, "dist/search-en.json"));
+  build(dir);
+  assert.equal(page("search-en.json"), now);
+  edit({ "site.json": "{}" });
+  build(dir);
+  assert.equal(existsSync(join(dir, "dist/search-en.json")), false);
+});
+
+test("a list in the frontmatter is a text", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": "{{ page.hide }}|{{ page.more }}{{ raw body }}",
+    "src/pages/about.md": "---\nhide:\n  - toc\n  - nav\nmore: yes\n---\ntext",
+  });
+  build(dir);
+  assert.match(page("en/about.html"), /^toc, nav\|yes/);
+});
+
+test("images and documents can be next to the pages", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/a/b.md":
+      "![x](my%20pics/one.svg) [pdf](../two.pdf#p2) [abs](/two.pdf) [page](/about/#x) [no](draft.txt)",
+    "src/pages/a/my pics/one.svg": "<svg>1</svg>",
+    "src/pages/one.svg": "<svg>2</svg>",
+    "src/pages/two.pdf": "pdf",
+    "src/pages/a/draft.txt": "secret",
+  });
+  assert.match(build(dir).out, /2 problems[^]*draft.txt/);
+  const links = [...page("en/a/b.html").matchAll(/(?:src|href)="([^"]*)"/g)].map(
+    ([, link]) => link,
+  );
+  assert.equal(page(links[0].slice(1)), "<svg>1</svg>");
+  assert.equal(page(links[1].slice(1, -3)), "pdf");
+  assert.equal(links[1], `${links[2]}#p2`);
+  assert.equal(links[3], "/en/about#x");
+  assert.ok(!files(join(dir, "dist")).some((name) => /draft/.test(name)));
+  assert.doesNotMatch(page("asset-manifest.json"), /pages/);
+  writeFileSync(join(dir, "src/pages/a/my pics/one.svg"), "<svg>new</svg>");
+  build(dir);
+  assert.equal(page(/src="\/([^"]*)"/.exec(page("en/a/b.html"))[1]), "<svg>new</svg>");
+});
+
+test("spaces around parts that are left out", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": `<p>a {{ if page.no }} b {{ end }} c</p>
+      {{ page.no }} {{ if page.yes }} {{ page.yes }} {{ end }} {{ each x in languages }} <i>{{ x.code }}</i> {{ end }} <b>e</b>
+      {{ raw body }} {{ if page.no }}x{{ end }} `,
+    "src/pages/about.md": "---\nyes: y\n---\ntext",
+  });
+  const { out } = build(dir);
+  if (program.endsWith("-check")) assert.match(out, /2 of them by a plan/);
+  assert.equal(page("en/about.html"), "<p>a c</p> y <i>en</i> <i>fr</i> <b>e</b> <p>text</p>");
+});
+
 test("only pages with a link to nothing are made again, until it leads somewhere", () => {
   const { dir, edit } = site({
     "src/layouts/main.html": "{{ raw body }}",

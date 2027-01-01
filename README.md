@@ -103,7 +103,32 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | `siteUrl`, `defaultLocale` | as the plugin's |
 | `layout` | of Markdown pages that name none; `"main"` |
 | `images`, `rewriteLinks`, `sitemaps`, `notFound`, `redirect`, `webManifest` | `false` turns it off |
+| `search` | `true` makes `dist/search-en.json`, for a search in the browser |
 | `checks` | `"error"`: the program fails when a link or translation is missing |
+
+## Documentation
+
+`routes.config.json` can have sections, two levels deep. In one, a page only needs its `key` and `title`:
+
+```json
+{ "section": "Deploy", "pages": [
+  { "key": "Docker basics", "title": "Docker" },
+  { "section": "Servers", "pages": [{ "key": "traefik", "title": "Traefik" }] } ] }
+```
+
+| In a layout | |
+| - | - |
+| `{{ each tab in tabs }}` | each section, and each page outside one: `title`, `path` |
+| `{{ each item in menu }}` | each page, now also with `section`, `group` (the inner section) and `starts` (the group, at its first page) |
+| `nav.tab`, `nav.section`, `nav.group`, `nav.title` | where this page is |
+| `nav.previous.path`, `nav.next.title`… | the pages around it; empty when there is none |
+| `{{ raw toc }}` | links to the page's headings, as lists |
+
+Markdown has notes: `!!! warning "Title"` and `??? question` (folded; `???+` is open) with their text indented by 4, and `> [!NOTE]`. They become `<div class="admonition warning">` and `<details>`; the styles are yours.
+
+Images and documents can be next to the pages that show them: PNG, JPEG, WebP, AVIF, GIF, SVG, PDF, Office files, CSV, ZIP, sound and video. All of those in `src/pages` go online, linked or not. Other files there do not, and a link to one is reported.
+
+The search index is a list of pages, each with `path`, `title`, `section`, `group`, and `parts`: `[id, heading, text]`.
 
 ## How we know that it makes the same
 
@@ -121,7 +146,7 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 - **Scripts** keep their names, so they are some 6% larger than with Oxc; one that the program is not sure about is left alone.
 - **Eta templates.** Existing ones have to be written again, and there is no JavaScript in templates.
 - **Code highlighting**, `marked` and its extensions, `localesMeta`, a 404 page with its own Markdown in all languages.
-- **Frontmatter** is `name: value` lines. Lists and nested values are an error.
+- **Frontmatter** is `name: value` lines, and simple lists, which become `a, b`. Nested values are an error.
 - **Windows.** Linux and macOS only.
 - **Vite**: no plugins, TypeScript, or packages in scripts.
 

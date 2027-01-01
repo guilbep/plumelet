@@ -12,6 +12,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #ifndef __has_feature
@@ -76,6 +77,12 @@ static Str trim(Str s) {
   while (s.n && blank(*s.p)) s = from(s, 1);
   while (s.n && blank(s.p[s.n - 1])) s.n--;
   return s;
+}
+static Str next_line(Str *s) {
+  const char *end = s->n ? memchr(s->p, '\n', s->n) : NULL;
+  Str line = {s->p, end ? (size_t)(end - s->p) : s->n};
+  *s = from(*s, line.n + (end != NULL));
+  return line;
 }
 static int compare(Str a, Str b) {
   size_t n = a.n < b.n ? a.n : b.n;
@@ -224,8 +231,7 @@ static void make_folder_of(const char *path) {
   }
 }
 
-static void write_file(const char *path, Str content) {
-  off_t size = content.n;
+static void write_parts(const char *path, struct iovec *parts, int count, size_t size) { // it changes `parts`
   // Without O_TRUNC: ext4 waits for the disk when a file is emptied and written
   // again, which took 4 times as long as all the rest
   int f = open(path, O_WRONLY | O_CREAT, 0666);
@@ -234,14 +240,18 @@ static void write_file(const char *path, Str content) {
     f = open(path, O_WRONLY | O_CREAT, 0666);
   }
   if (f < 0) fail("%s: %s", path, strerror(errno));
-  while (content.n) {
-    ssize_t n = write(f, content.p, content.n);
+  while (count) {
+    ssize_t n = writev(f, parts, count < 1024 ? count : 1024);
     if (n < 0) fail("%s: %s", path, strerror(errno));
-    content = from(content, n);
+    for (; count && (size_t)n >= parts->iov_len; count--) n -= parts++->iov_len;
+    if (n) parts->iov_base = (char *)parts->iov_base + n, parts->iov_len -= n;
   }
   struct stat s;
-  if (!fstat(f, &s) && s.st_size > size && ftruncate(f, size)) fail("%s: %s", path, strerror(errno));
+  if (!fstat(f, &s) && s.st_size > (off_t)size && ftruncate(f, size)) fail("%s: %s", path, strerror(errno));
   close(f);
+}
+static void write_file(const char *path, Str content) {
+  write_parts(path, &(struct iovec){(char *)content.p, content.n}, content.n > 0, content.n);
 }
 
 typedef struct { Str *items; size_t count, room; } List;
