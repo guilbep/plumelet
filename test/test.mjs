@@ -190,6 +190,13 @@ test("a stylesheet may import one from elsewhere", () => {
   assert.match(page("en/about.html"), /2px/);
 });
 
+test("a list stays one list after two empty lines, wherever it is in the page", () => {
+  // md4c took the place of a line in the page for a kind of block
+  const { dir, page } = site({ "src/pages/about.md": "  - one\n\n\n    two <i>c</i>\n" });
+  assert.equal(build(dir).status, 0);
+  assert.match(page("en/about.html"), /<ul> <li><p>one<\/p> <p>two <i>c<\/i><\/p> <\/li> <\/ul>/);
+});
+
 test("line ends of Windows", () => {
   const text =
     "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
@@ -622,6 +629,15 @@ test("spaces around parts that are left out", () => {
   const { out } = build(dir);
   if (program.endsWith("-check")) assert.match(out, /2 of them by a plan/);
   assert.equal(page("en/about.html"), "<p>a c</p> y <i>en</i> <i>fr</i> <b>e</b> <p>text</p>");
+});
+
+test("spaces in a tag stay, also after a condition", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": `<p  {{ if page.yes }} a="1"{{ end }} b>{{ raw body }}</p>`,
+    "src/pages/about.md": "---\nyes: y\n---\ntext",
+  });
+  assert.equal(build(dir).status, 0);
+  assert.equal(page("en/about.html"), '<p   a="1" b><p>text</p> </p>');
 });
 
 test("code gets colours, and keeps its text", () => {

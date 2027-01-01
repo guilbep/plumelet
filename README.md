@@ -51,6 +51,8 @@ Starting any program takes 1.6 ms of that, and the disk most of the rest: a prog
 
 These pages are all alike, which flatters every tool. On the 69 posts of a real blog, md4c takes 2.2 ms, the C 1.2 ms and the assembly 0.65 ms.
 
+What the fast converter is not sure of, such as a list with empty lines in it, goes to md4c: those lines alone, not the whole page. On a documentation site of 76 pages it takes 2.2 ms, and md4c 5.1.
+
 On GitHub's machines (first build / one page edited, in ms):
 
 | | Plugin 4.2.0 | This | Converter in C | With assembly |
@@ -173,7 +175,7 @@ In `vendor/` is code of others, part of the program:
 
 | | | |
 | - | - | - |
-| [md4c](https://github.com/mity/md4c) 0.5.3 | MIT | Markdown that the fast converter leaves alone. One line changed. |
+| [md4c](https://github.com/mity/md4c) 0.5.3 | MIT | Markdown that the fast converter leaves alone. A few lines changed: look for "changed for this project". |
 | [libwebp](https://chromium.googlesource.com/webm/libwebp) 1.6.0 | BSD | makes WebP: the encoder alone |
 | [libdeflate](https://github.com/ebiggers/libdeflate) 1.27 | MIT | packs PNG |
 | [stb_image](https://github.com/nothings/stb) 2.34 | public domain | reads PNG and JPEG |

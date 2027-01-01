@@ -25,60 +25,6 @@ typedef struct Plan {
 
 // ---- What the HTML is at its end
 
-enum { UNKNOWN = -1, IN_TEXT = 0, IN_TAG, AFTER_EQUALS, IN_QUOTES, IN_APOSTROPHES, IN_VERBATIM };
-
-static int place_at_end(Str html) { // reads tags as minify_html() does
-  const char *p = html.p, *end = p + html.n;
-  while (p < end) {
-    const char *start = p = memchr(p, '<', end - p);
-    if (!p) return IN_TEXT;
-    if (++p == end) return UNKNOWN;
-    int closes = *p == '/';
-    if (p + closes == end) return UNKNOWN;
-    if (letter(p[closes])) {
-      const char *name = p + closes, *q = name + 1;
-      while (q < end && *q != '>' && *q != '/' && !blank(*q)) q++;
-      if (q == end) return UNKNOWN;
-      int after_equals = 0;
-      for (p = q; p < end && *p != '>'; p++) {
-        if (after_equals && (*p == '"' || *p == '\'')) {
-          char quote = *p;
-          if (!(p = memchr(p + 1, quote, end - p - 1))) return quote == '"' ? IN_QUOTES : IN_APOSTROPHES;
-          after_equals = 0;
-        } else if (*p == '=') {
-          after_equals = 1;
-        } else if (!html_space(*p)) {
-          after_equals = 0;
-        }
-      }
-      if (p == end) return after_equals ? AFTER_EQUALS : IN_TAG;
-      p++;
-      if (closes) continue;
-      size_t size = q - name;
-      for (int v = 0; VERBATIM[v]; v++) {
-        if (strlen(VERBATIM[v]) != size || strncasecmp(VERBATIM[v], name, size)) continue;
-        for (;; p++) {
-          const char *close = memmem(p, end - p, "</", 2);
-          if (!close) return p < end && end[-1] == '<' ? UNKNOWN : IN_VERBATIM + v;
-          p = close;
-          if (p + size + 3 > end) return UNKNOWN;
-          if (!strncasecmp(p + 2, VERBATIM[v], size) && (strchr("/>", p[size + 2]) || blank(p[size + 2]))) break;
-        }
-        break;
-      }
-      continue;
-    }
-    if (end - start >= 4 && !memcmp(start, "<!--", 4)) { // only the usual ones
-      const char *close = memmem(start + 4, end - start - 4, "--", 2);
-      if (!close || close == start + 4 || start[4] == '-' || start[4] == '>' || close + 2 >= end || close[2] != '>') return UNKNOWN;
-      p = close + 3;
-    } else if (*p == '!' || *p == '?' || *p == '/') {
-      if (!(p = memchr(p, '>', end - p))) return UNKNOWN;
-      p++;
-    }
-  }
-  return IN_TEXT;
-}
 
 // ---- Making a plan
 
@@ -90,19 +36,6 @@ static int is_untouched(Str link) { // like the start of put_link(): known witho
   return (n && n < link.n && link.p[n] == ':') || (link.n && strchr("#?", *link.p)) || starts(link, S("//")) ||
          starts(link, S("/assets/"));
 }
-static int has_space(Str s) {
-  for (size_t i = 0; i < s.n; i++) if (blank(s.p[i])) return 1;
-  return 0;
-}
-
-// The next `href="` or `src="`: where the link starts, or NULL
-static const char *next_link(Str s, int *is_href) {
-  const char *href = s.n ? memmem(s.p, s.n, "href=\"", 6) : NULL;
-  const char *src = s.n ? memmem(s.p, href ? (size_t)(href - s.p) : s.n, "src=\"", 5) : NULL;
-  *is_href = !src;
-  return src ? src + 5 : href ? href + 6 : NULL;
-}
-
 #define MARK 2 // a character that is not in templates; then the step, in 6 letters
 #define MARK_SIZE 7
 static void add_mark(Buf *b, size_t step) {
@@ -124,8 +57,8 @@ static Plan *make_plan(Program *program, int l) {
   Buf whole = {0};
   int bodies = 0;
   for (size_t i = 0; i <= count; i++) {
+    place[i] = place_at_end(as_str(whole));
     if (marked[i]) {
-      place[i] = place_at_end(as_str(whole));
       if (place[i] == UNKNOWN) return NULL;
       add_mark(&whole, i);
     }
@@ -182,8 +115,7 @@ static Plan *make_plan(Program *program, int l) {
         left = from(left, piece.n);
         step->type = P_TEXT;
         step->text = piece;
-        int before = i && marked[i] ? place[i] : IN_TEXT;
-        step->may_double = piece.n && i && *piece.p == ' ' && before == IN_TEXT;
+        step->may_double = piece.n && i && *piece.p == ' ' && place[i] == IN_TEXT;
         break;
       }
     }
@@ -258,7 +190,7 @@ static void convert(Worker *w, Str source) {
     text->html.n = n;
     text->is_ready = n > 0;
     const MdLink *links = md_links(w->markdown, &count);
-    for (size_t i = 0; i < count; i++) add_body_link(text, links[i].at, links[i].size, 1);
+    for (size_t i = 0; i < count; i++) add_body_link(text, links[i].at, links[i].size, links[i].is_href);
     if (highlights && highlight(&text->html, &text->other, &text->shifts, &text->shift_count, &text->shift_room)) {
       for (size_t i = text->count, k = text->shift_count; i--;) {
         while (k && text->shifts[k - 1].at > text->links[i].at) k--;

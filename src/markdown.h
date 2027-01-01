@@ -11,13 +11,13 @@ Markdown *md_new(void);
 void md_start(void); // once, before the rest: sees what the processor can do
 
 // Both return the size of the HTML that they write to `out`. The complete one
-// knows all of CommonMark. The fast one returns (size_t)-1 when the text needs
-// the complete one. What it writes is minified already, and md_links() has the
+// knows all of CommonMark. The fast one uses it for the blocks that need it, and
+// returns (size_t)-1 when that is not enough: the page needs the complete one. What it writes is minified already, and md_links() has the
 // links in it.
 size_t md_complete(Markdown *, const char *text, size_t size, char *out);
 size_t md_fast(Markdown *, const char *text, size_t size, char *out);
 
-typedef struct { size_t at, size; } MdLink;
+typedef struct { size_t at, size; int is_href; } MdLink;
 const MdLink *md_links(const Markdown *, size_t *count);
 
 // Which assembly is used: what the processor has, unless NO_ASSEMBLY is set in

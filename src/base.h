@@ -19,7 +19,7 @@
 #define __has_feature(x) 0
 #endif
 #if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer)
-const char *__asan_default_options(void) { return "detect_leaks=0"; }
+__attribute__((weak)) const char *__asan_default_options(void) { return "detect_leaks=0"; }
 #endif
 
 typedef struct { const char *p; size_t n; } Str;
