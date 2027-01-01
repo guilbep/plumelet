@@ -2,13 +2,14 @@
 class Plumelet < Formula
   desc "Makes websites from Markdown and templates, in several languages"
   homepage "https://github.com/guilbep/plumelet"
-  version "0.1.3"
   license "MIT"
 
   on_macos do
     depends_on arch: :arm64
-    url "https://github.com/guilbep/plumelet/releases/download/v0.1.3/plumelet-macos-arm64.tar.gz"
-    sha256 "835906302c9477034ae510e9aacbdb8fa204307c965bb84df09184b330278fa5"
+    on_arm do
+      url "https://github.com/guilbep/plumelet/releases/download/v0.1.3/plumelet-macos-arm64.tar.gz"
+      sha256 "835906302c9477034ae510e9aacbdb8fa204307c965bb84df09184b330278fa5"
+    end
   end
 
   on_linux do

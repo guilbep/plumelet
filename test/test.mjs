@@ -484,7 +484,7 @@ test("the formula for Homebrew is as its script writes it", () => {
   const files = [...formula.matchAll(/(plumelet-[\w-]+\.tar\.gz)"\n *sha256 "(\w{64})"/g)];
   assert.equal(files.length, 3);
   writeFileSync(join(dir, "sums"), files.map(([, name, sum]) => `${sum}  ${name}\n`).join(""));
-  const version = /^ {2}version "(.*)"$/m.exec(formula)[1];
+  const version = /\/download\/v(.*?)\//.exec(formula)[1];
   const { stdout } = spawnSync("sh", ["Formula/formula.sh", version, join(dir, "sums")], {
     cwd: root,
     encoding: "utf8",

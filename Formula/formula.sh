@@ -15,13 +15,14 @@ cat << EOF
 class Plumelet < Formula
   desc "Makes websites from Markdown and templates, in several languages"
   homepage "https://github.com/guilbep/plumelet"
-  version "$version"
   license "MIT"
 
   on_macos do
     depends_on arch: :arm64
-    url "$url/plumelet-macos-arm64.tar.gz"
-    sha256 "$mac"
+    on_arm do
+      url "$url/plumelet-macos-arm64.tar.gz"
+      sha256 "$mac"
+    end
   end
 
   on_linux do

@@ -93,7 +93,7 @@ jobs:
           sh install.sh
           export PATH="$HOME/.local/bin:$PATH"
           plumelet new "$RUNNER_TEMP/a" && plumelet "$RUNNER_TEMP/a"
-          version=$(sed -n 's/^  version "\(.*\)"$/\1/p' Formula/plumelet.rb)
+          version=$(sed -n 's#.*/download/v\(.*\)/plumelet-linux-x64.*#\1#p' Formula/plumelet.rb)
           [ "$(plumelet --version)" = "$version" ]
       - name: With Homebrew
         if: matrix.os == 'macos-latest'
@@ -104,4 +104,4 @@ jobs:
           brew tap guilbep/plumelet "$PWD"
           brew install guilbep/plumelet/plumelet
           brew test guilbep/plumelet/plumelet
-          brew audit --formula guilbep/plumelet/plumelet || brew style guilbep/plumelet/plumelet
+          brew audit --formula guilbep/plumelet/plumelet
