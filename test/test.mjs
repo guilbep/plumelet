@@ -538,6 +538,25 @@ test("names and lists inside others, in the first lines of a page", () => {
   assert.match(page("en/blog/a.html"), /^<i>Ann<\/i>/);
 });
 
+test("the folder of a page that is gone goes too, when it is empty", () => {
+  const { dir } = site({
+    "site.json": '{ "folders": true }',
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/about.md": "a",
+    "src/pages/guide/one.md": "one",
+    "src/pages/guide/deep/two.md": "two",
+  });
+  assert.equal(build(dir).status, 0);
+  rmSync(join(dir, "src/pages/guide/deep/two.md"));
+  assert.match(build(dir).out, /removed dist\/en\/guide\/deep\/two\/index.html/);
+  assert.ok(!existsSync(join(dir, "dist/en/guide/deep")));
+  assert.ok(existsSync(join(dir, "dist/en/guide/one/index.html")));
+  rmSync(join(dir, "src/pages/guide/one.md"));
+  build(dir);
+  assert.ok(!existsSync(join(dir, "dist/en/guide")));
+  assert.ok(existsSync(join(dir, "dist/en/about/index.html")));
+});
+
 test("line ends of Windows", () => {
   const text =
     "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
