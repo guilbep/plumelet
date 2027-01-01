@@ -791,6 +791,15 @@ test("toc links to the headings, in lists of their level", () => {
   assert.match(page("en/x.html"), /<nav><\/nav>/);
 });
 
+test("without raw, toc is text", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": "<p>{{ toc }}</p>{{ raw body }}",
+    "src/pages/about.md": "## One\n",
+  });
+  build(dir);
+  assert.match(page("en/about.html"), /<p>&lt;ul&gt;&lt;li&gt;&lt;a href=.*&lt;\/ul&gt;<\/p>/);
+});
+
 test("notes are HTML around Markdown", () => {
   const { dir, page } = site({
     "src/layouts/main.html": "{{ raw body }}",
