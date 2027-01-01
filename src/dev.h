@@ -158,7 +158,8 @@ static void answer(Connection *c) { // c->request is complete
   c->fd = -1;
 }
 
-static int build(void);
+static int build(void), changed(void);
+static void watch_all(void);
 
 // The files of public/ have no hash in their name: a page does not show that
 // they changed
@@ -173,7 +174,7 @@ static uint64_t dates_in(const char *folder) {
 }
 
 // In a process of its own, which may fail, and frees its memory by ending
-static void build_apart(void) {
+static void build_apart(int again) { // again: it may be tried once more
   int ends[2];
   if (pipe(ends)) fail("%s", strerror(errno));
   fflush(stdout);
@@ -195,6 +196,10 @@ static void build_apart(void) {
   close(ends[0]);
   int status;
   waitpid(child, &status, 0);
+  if (status && again) { // an editor may be in the middle of its steps
+    usleep(20000);
+    if (changed()) return free(errors.p), watch_all(), build_apart(1);
+  }
   fwrite(errors.p, 1, errors.n, stderr);
   free((char *)build_error.p);
   build_error = (Str){0};
@@ -281,7 +286,7 @@ static int serve(int port) { // -1: the first free one from 5173, or 4173
   if (!is_preview) {
     watch_all();
     changed();
-    build_apart();
+    build_apart(0);
   }
   printf("http://localhost:%d\n", ntohs(address.sin_port));
   fflush(stdout);
@@ -290,10 +295,10 @@ static int serve(int port) { // -1: the first free one from 5173, or 4173
     for (int i = 0; i < CONNECTIONS; i++) polls[i + 2] = (struct pollfd){connections[i].fd, POLLIN, 0};
     int ready = poll(polls, CONNECTIONS + 2, is_preview ? -1 : PAUSE);
     if (!is_preview && (ready == 0 || polls[1].revents) && changed()) {
-      // Editors write in several steps: until it is quiet for a moment
-      do usleep(5000); while (changed());
+      // Some save in several steps: until it is quiet for a moment
+      do usleep(1000); while (changed());
       watch_all();
-      build_apart();
+      build_apart(1);
     }
     if (polls[0].revents) {
       int fd = accept(server, NULL, NULL), i = 0;

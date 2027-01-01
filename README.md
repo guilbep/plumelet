@@ -18,7 +18,7 @@ plumelet my-site                    # makes the site, in my-site/dist
 plumelet preview my-site            # shows my-site/dist as it will be online
 ```
 
-In `dev`, a change to a stylesheet shows in some 15 ms, without loading the page again: what you typed, opened or scrolled to stays. A page that a change does not touch stays as it is. Mistakes show in the page.
+In `dev`, a change to a stylesheet shows in 3 to 15 ms, without loading the page again: what you typed, opened or scrolled to stays. A page that a change does not touch stays as it is. Mistakes show in the page.
 
 ## Speed
 

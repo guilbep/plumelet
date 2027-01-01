@@ -121,9 +121,10 @@ static void make_extras(void) {
   Buf list = {0};
   for (int l = 0; l < locale_count; l++) add_char(&list, l ? ',' : '['), add_json_text(&list, locales[l]);
   add_char(&list, ']');
-  Page *listed = find_page(S("404")), missing = {.key = S("404")};
-  if (listed) missing = *listed;
+  Page *listed = find_page(S("404")), missing = new_page(S("404"));
+  if (listed) missing.priority = listed->priority, missing.hidden = listed->hidden;
   for (int l = 0; l < locale_count; l++) {
+    if (listed) missing.file[l] = listed->file[l], missing.path[l] = listed->path[l], missing.title[l] = listed->title[l];
     if (!missing.path[l].n) missing.path[l] = text("/%.*s/404", ARG(locales[l]));
   }
   if (wanted("notFound", 1) && !missing.file[default_locale].n) {
@@ -180,32 +181,38 @@ static void make_extras(void) {
   }
 }
 
-// The output in a line of STATE
-static Str output_in(Str line) {
-  if (line.n < 2) return S("");
-  if (*line.p == '+') return text("dist/%.*s", ARG(from(line, 2)));
-  const char *arrow = memmem(line.p, line.n, " < ", 3);
-  return arrow ? (Str){line.p + 2, arrow - line.p - 2} : S("");
-}
-
-// ---- What the last build made: a line for each page, in STATE
+// ---- What the last build made, in STATE
+//
+//   = 0123456789abcdef 0123456789abcdef    the stamps of what is shared, and then by language
+//   L dist/en/a.html < a.md\t0123456789abcdef    a page; L: it lists others, or -
+//   + robots.txt\t0123456789abcdef    of public/: links to these are left alone
 
 #define STATE ".plumelet/pages"
 
+static void add_stamp(Buf *b, char before, uint64_t stamp) {
+  char hex[17] = {before};
+  for (int i = 16; i; i--, stamp >>= 4) hex[i] = "0123456789abcdef"[stamp & 15];
+  add(b, (Str){hex, 17});
+}
+
 static Str page_list(void) {
   Buf list = {0};
-  reserve(&list, page_count * 160);
+  reserve(&list, page_count * 180);
+  add_char(&list, '='), add_stamp(&list, ' ', shared_stamp);
+  for (int l = 0; l < locale_count; l++) add_stamp(&list, ' ', language_stamp[l]);
+  add_char(&list, '\n');
   for (size_t i = 0; i < page_count; i++) {
     Page *page = &pages[i];
     for (int l = 0; l < locale_count; l++) {
       if (!page->file[l].n || !page->path[l].n) continue;
-      add(&list, page->lists[l] ? S("L ") : S("- ")); // L: it lists other pages
-      add(&list, output_of(page, l)), add(&list, S(" < ")), add(&list, page->file[l]), add_char(&list, '\n');
+      add(&list, page->lists[l] ? S("L ") : S("- "));
+      add(&list, outputs[i * locale_count + l]), add(&list, S(" < ")), add(&list, page->file[l]);
+      add_stamp(&list, '\t', stamps[i * locale_count + l]), add_char(&list, '\n');
     }
   }
-  // Links to these are left alone, so they matter to pages too
-  List files = sorted_files("public", 1);
-  for (size_t i = 0; i < files.count; i++) add(&list, S("+ ")), add(&list, files.items[i]), add_char(&list, '\n');
+  for (size_t i = 0; i < public_files.count; i++) {
+    add(&list, S("+ ")), add(&list, public_files.items[i]), add_stamp(&list, '\t', public_stamps[i]), add_char(&list, '\n');
+  }
   return as_str(list);
 }
 
@@ -216,47 +223,98 @@ static Str next_line(Str *s) {
   return line;
 }
 
+// Takes the stamp from the end of a line; 0: it has none
+static uint64_t take_stamp(Str *line) {
+  if (line->n < 17) return 0;
+  uint64_t stamp = 0;
+  for (size_t i = line->n - 16; i < line->n; i++) {
+    char c = line->p[i];
+    if (c >= '0' && c <= '9') stamp = stamp << 4 | (c - '0');
+    else if (c >= 'a' && c <= 'f') stamp = stamp << 4 | (c - 'a' + 10);
+    else return 0;
+  }
+  line->n -= 17;
+  return stamp;
+}
+
+// The output in such a line, without its stamp
+static Str output_in(Str line) {
+  if (line.n < 2) return S("");
+  if (*line.p == '+') return text("dist/%.*s", ARG(from(line, 2)));
+  const char *arrow = memmem(line.p, line.n, " < ", 3);
+  return *line.p != '=' && arrow ? (Str){line.p + 2, arrow - line.p - 2} : S("");
+}
+
+static pthread_mutex_t look_lock = PTHREAD_MUTEX_INITIALIZER;
+static void look_at_page(void *unused, size_t i) {
+  (void)unused;
+  Page *page = &pages[i];
+  int64_t newest = 0;
+  int changed = 0;
+  for (int l = 0; l < locale_count; l++) {
+    if (!page->file[l].n || !page->path[l].n) continue;
+    changed |= stamp_of(GLUE(S("src/pages/"), page->file[l]).p, &newest) != stamps_before[i * locale_count + l];
+  }
+  pthread_mutex_lock(&look_lock);
+  listed_changed |= changed;
+  if (newest > newest_page) newest_page = newest;
+  pthread_mutex_unlock(&look_lock);
+}
+
 // All pages are made again when one was added, renamed or removed: links to it
 // change. Removed ones are deleted.
 static void compare_with_last(void) {
+  size_t each = page_count * locale_count;
+  public_files = sorted_files("public", 1);
+  stamps = alloc((each + 1) * sizeof(*stamps)), stamps_before = alloc((each + 1) * sizeof(*stamps));
+  public_stamps = alloc((public_files.count + 1) * sizeof(*stamps)), public_before = alloc((public_files.count + 1) * sizeof(*stamps));
+  outputs = alloc((each + 1) * sizeof(*outputs));
+  for (size_t i = 0; i < page_count; i++) {
+    for (int l = 0; l < locale_count; l++) if (pages[i].file[l].n && pages[i].path[l].n) outputs[i * locale_count + l] = output_of(&pages[i], l);
+  }
   Buf old = {0};
-  Str now = page_list();
-  int known = read_into(&old, STATE, 0);
-  Str a = as_str(old), b = now;
   struct stat dist;
-  int changed = !known || stat("dist", &dist); // then there is nothing to compare with
+  if (!read_into(&old, STATE, 0) || stat("dist", &dist)) make_all = 1; // there is nothing to compare with
+  Str now = page_list(), a = as_str(old), b = now;
+  Str first = a.n ? next_line(&a) : S("");
+  next_line(&b);
+  for (int l = locale_count - 1; l >= 0; l--) remake_language[l] = take_stamp(&first) != language_stamp[l], state_changed |= remake_language[l];
+  if (take_stamp(&first) != shared_stamp || !same(first, S("="))) remake = state_changed = 1;
+
+  int changed = make_all;
+  char *lists = alloc(each + 1);
+  size_t page = 0, file = 0;
   while (!changed && a.n && b.n) {
     Str x = next_line(&a), y = next_line(&b);
+    uint64_t stamp = take_stamp(&x);
+    take_stamp(&y);
     changed = !x.n || !same(from(x, 1), from(y, 1));
+    if (changed) break;
+    if (*y.p == '+') { public_before[file++] = stamp; continue; }
+    while (!pages[page / locale_count].file[page % locale_count].n || !pages[page / locale_count].path[page % locale_count].n) page++;
+    lists[page] = *x.p == 'L', stamps_before[page++] = stamp;
   }
   if (changed || a.n || b.n) {
-    make_all = 1;
-    List outputs = {0};
-    for (Str s = now; s.n;) push(&outputs, output_in(next_line(&s)));
-    if (outputs.count) qsort(outputs.items, outputs.count, sizeof(Str), by_text);
+    remake = state_changed = 1;
+    List names = {0};
+    for (Str s = now; s.n;) {
+      Str line = next_line(&s);
+      take_stamp(&line), push(&names, output_in(line));
+    }
+    if (names.count) qsort(names.items, names.count, sizeof(Str), by_text);
     for (Str s = as_str(old); s.n;) {
-      Str path = output_in(next_line(&s));
+      Str line = next_line(&s);
+      take_stamp(&line);
+      Str path = output_in(line);
       // Only what is inside, whatever the file says
       if (!starts(path, S("dist/")) || memmem(path.p, path.n, "..", 2)) continue;
-      if (outputs.count && bsearch(&path, outputs.items, outputs.count, sizeof(Str), by_text)) continue;
+      if (names.count && bsearch(&path, names.items, names.count, sizeof(Str), by_text)) continue;
       if (!unlink(zero_ended(path))) printf("removed %.*s\n", ARG(path));
     }
     return;
   }
   // The same pages: which of them list others, and so change with them
   int some = 0;
-  a = as_str(old);
-  for (size_t i = 0; i < page_count; i++) {
-    for (int l = 0; l < locale_count; l++) {
-      if (pages[i].file[l].n && pages[i].path[l].n) some |= pages[i].lists[l] = *next_line(&a).p == 'L';
-    }
-  }
-  if (!some) return;
-  for (size_t i = 0; i < page_count; i++) {
-    for (int l = 0; l < locale_count; l++) {
-      if (!pages[i].file[l].n || (l && pages[i].file[l].p == pages[i].file[l - 1].p)) continue;
-      int64_t time = modified(GLUE(S("src/pages/"), pages[i].file[l]).p);
-      if (time > newest_page) newest_page = time;
-    }
-  }
+  for (size_t i = 0; i < each; i++) some |= pages[i / locale_count].lists[i % locale_count] = lists[i];
+  if (some) in_parallel(page_count, look_at_page, NULL);
 }

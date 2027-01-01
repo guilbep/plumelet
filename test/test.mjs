@@ -11,6 +11,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { request } from "node:http";
@@ -110,6 +111,130 @@ test("makes only the pages that changed", () => {
   assert.equal(page("fr/a-propos.html"), "<b>About</b>");
 });
 
+test("a file with an old date counts as changed, and so does one that is gone", () => {
+  const { dir, page, edit } = site({
+    "src/partials/top.html": "<i>one</i>",
+    "src/layouts/main.html":
+      "{{ asset /assets/styles/site.css }} {{ include top }}{{ raw body }}{{ t hello name='you' }}",
+    "src/assets/css/site.css": "a { top: 1px }",
+    "src/pages/other.md": "# Other\n",
+    "public/note.txt": "one",
+  });
+  const old = (name, text) => {
+    edit({ [name]: text });
+    utimesSync(join(dir, name), 1e9, 1e9);
+  };
+  assert.equal(made(build(dir)), 4);
+  assert.equal(made(build(dir)), 0);
+  old("src/pages/other.md", "# Older\n");
+  assert.equal(made(build(dir)), 2);
+  assert.match(page("en/other.html"), /Older/);
+  old("src/partials/top.html", "<i>two</i>");
+  assert.equal(made(build(dir)), 4);
+  assert.match(page("en/about.html"), /two/);
+  old("public/note.txt", "two");
+  assert.equal(made(build(dir)), 0);
+  assert.equal(page("note.txt"), "two");
+  const style = page("en/about.html").split(" ")[0];
+  old("src/assets/css/site.css", "a { top: 2px }");
+  assert.equal(made(build(dir)), 4);
+  assert.notEqual(page("en/about.html").split(" ")[0], style);
+  assert.equal(made(build(dir)), 0);
+  old("src/data/fr.json", '{ "hello": "Salut {{name}}", "only": "x" }');
+  assert.equal(made(build(dir)), 2, "only the pages in French");
+  assert.match(page("fr/a-propos.html"), /Salut you/);
+  old("src/data/en.json", '{ "hello": "Hi {{name}}", "only": "x" }');
+  assert.equal(made(build(dir)), 4, "its texts stand in for others");
+  rmSync(join(dir, "src/partials/top.html"));
+  assert.match(build(dir).out, /there is no src\/partials\/top.html/);
+});
+
+test("old stylesheets and scripts go, and those that did not change are not read", () => {
+  const { dir, page, edit } = site({
+    "src/assets/css/site.css": "a { top: 1px }",
+    "src/assets/js/a.js": "let a = 1;",
+    "src/assets/markdown/a.md": "# A\n",
+    "src/layouts/main.html": "{{ raw inline /assets/styles/site.css }}|{{ asset /assets/js/a.js }}",
+  });
+  const assets = () =>
+    files(join(dir, "dist/assets")).map((name) => name.replace(/\.\w{8}\./, ".#."));
+  const all = ["js/a.#.js", "markdown/a.#.md", "styles/site.#.css"];
+  build(dir);
+  assert.deepEqual(assets(), all);
+  const manifest = page("asset-manifest.json");
+  edit({ "src/pages/about.md": "# Again\n" });
+  assert.equal(made(build(dir)), 2);
+  assert.match(page("en/about.html"), /^a\s*{top:1px}\|\/assets\/js\/a/);
+  assert.equal(page("asset-manifest.json"), manifest);
+  edit({ "src/assets/css/site.css": "a { top: 2px }", "src/assets/js/a.js": "let a = 2;" });
+  build(dir);
+  assert.deepEqual(assets(), all);
+  rmSync(join(dir, "src/assets/js/a.js"));
+  edit({ "src/layouts/main.html": "{{ raw body }}" });
+  build(dir);
+  assert.deepEqual(assets(), all.slice(1));
+  rmSync(join(dir, "dist/assets/styles"), { recursive: true });
+  build(dir);
+  assert.deepEqual(assets(), all.slice(1));
+});
+
+test("a stylesheet may import one from elsewhere", () => {
+  const { dir, page, edit } = site({
+    "src/assets/css/site.css": '@import "../../other/base.css";\n',
+    "src/other/base.css": "a { top: 1px }",
+    "src/layouts/main.html": "{{ raw inline /assets/styles/site.css }}",
+  });
+  build(dir);
+  edit({ "src/other/base.css": "a { top: 2px }" });
+  build(dir);
+  assert.match(page("en/about.html"), /2px/);
+});
+
+test("line ends of Windows", () => {
+  const text =
+    "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
+  const { dir, page } = site({
+    "src/pages/posts/a.md": text,
+    "src/pages/posts/b.md": text.replaceAll("\n", "\r\n"),
+    "src/pages/list.html": "{{ each p in pages posts }}[{{ p.title }} {{ p.date }}]{{ end }}",
+  });
+  build(dir);
+  assert.match(page("en/posts/b.html"), /^<title>Hi<\/title><h1/);
+  assert.equal(page("en/posts/b.html"), page("en/posts/a.html"));
+  assert.equal(page("en/list.html"), "[Hi 2025-01-01][Hi 2025-01-01]");
+});
+
+test("a page can be a template in one language, and Markdown in another", () => {
+  const { dir, page } = site({
+    "src/pages/a.html": "{{ layout main }}<p>template</p>",
+    "src/pages/a.fr.md": "# Texte\n",
+    "src/pages/b.md": "# Text\n",
+    "src/pages/b.fr.html": "{{ layout main }}<p>modèle</p>",
+  });
+  assert.equal(build(dir).status, 0);
+  assert.match(page("en/a.html"), /<p>template/);
+  assert.match(page("fr/a.html"), /<h1 id="texte">/);
+  assert.match(page("en/b.html"), /<h1 id="text">/);
+  assert.match(page("fr/b.html"), /<\/title><p>modèle/);
+  const both = site({ "src/pages/about.html": "x" });
+  assert.match(build(both.dir).out, /about.md: there is a .md and a .html for this page/);
+});
+
+test("many lists of many pages", () => {
+  const posts = {};
+  for (let i = 0; i < 1500; i++)
+    posts[`src/pages/posts/p${i}.md`] = `---\ndate: ${2000 + i}\n---\n# Post ${i}\n`;
+  for (let i = 0; i < 20; i++)
+    posts[`src/pages/list${i}.html`] =
+      "{{ each p in pages posts }}<b>{{ p.title }}</b>{{ if page.key == 'list3' }}!{{ end }}{{ end }}";
+  const { dir, page } = site(posts);
+  assert.equal(made(build(dir)), 3042);
+  const html = page("en/list3.html");
+  assert.ok(html.startsWith("<b>Post 1499</b>!<b>Post 1498</b>!"));
+  assert.equal(html.match(/<b>/g).length, 1500);
+  assert.equal(page("fr/list4.html"), html.replaceAll("!", ""));
+});
+
 test("a page that comes or goes changes the links to it", () => {
   const { dir, page, edit } = site({ "src/pages/about.md": "[the shop](shop.html)\n" });
   assert.match(
@@ -122,6 +247,8 @@ test("a page that comes or goes changes the links to it", () => {
   rmSync(join(dir, "src/pages/shop.md"));
   assert.match(build(dir).out, /removed dist\/en\/shop.html[^]*does not exist/);
   assert.ok(!existsSync(join(dir, "dist/en/shop.html")));
+  rmSync(join(dir, "src/pages/about.md"));
+  assert.match(build(dir).out, /removed dist\/en\/about.html/, "also after a build with problems");
 });
 
 test("a page of one language comes before the shared one", () => {

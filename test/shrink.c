@@ -13,7 +13,7 @@ int main(int argc, char **argv) {
   if (fread(data, 1, size, in) != size) return 2;
   fclose(in);
   Bytes made[2];
-  if (!image_shrink(data, size, &made[0], &made[1])) { free(data); return 1; }
+  if (!image_shrink(data, size, getenv("ONE_THREAD") == NULL, &made[0], &made[1])) { free(data); return 1; }
   for (int i = 0; i < 2; i++) {
     FILE *out = fopen(argv[2 + i], "wb");
     if (!out || (made[i].n && fwrite(made[i].p, 1, made[i].n, out) != made[i].n) || fclose(out)) return 2;
