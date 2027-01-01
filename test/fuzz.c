@@ -28,6 +28,11 @@ static const char *ADDRESSES[] = { // and what can be around and in them
   "https://a.bc", "http://a.b", "https://", "http://", "www.a.b", "://", "a", "b1", "a", ".", ".", "/", "/", "-", "_", "+", "?", "?x=1", "&", "&y=", "=", "#", "#z", "(", ")", "[", "]", "](",
   ",", ";", ":", "!", "%", "~", "*", "**", "\\", "\"", "<", ">", "|", "{", "}", "é", "“", " ", " ", " ", "\n", "\n\n", "![", "`", "@", "a@b.c", "&amp;", "\n- ", "\n| ", "# ",
 };
+static const char *OPEN[] = { // what can stay open over empty lines, and what is around it
+  "word", "a", " ", "  ", "\n", "\n", "\n", "\n\n", "\n\n", "\n  ", "\n    ", "\n\t", "\n      ", "\n- ", "\n  - ", "\n1. ", "\n> ",
+  "```", "\n```\n", "\n```js\n", "~~~", "\n~~~\n", "````", "`", "<!", "<!--", "-->", "<![CDATA[", "]]>", "<?", "?>", ">", "<", "<b>",
+  "<pre>", "</pre>", "<script>", "</script>", "<prefix>", "<div>", "</div>", "| a | b |\n", "| - | - |\n", "\n| c |", "[x\ny](z)", "**", "*", "#", "---", ".", "\\",
+};
 #define COUNT (sizeof(PARTS) / sizeof(*PARTS))
 
 static char page[1 << 20], a[1 << 23], b[1 << 23], b2[1 << 23];
@@ -106,9 +111,10 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 1000; k++, pages++) {
       size_t size = 0, limit = 1 + rand() % 24, range = rand() % 3 ? COUNT : 79;
       int plain = rand() % 2; // mostly words, with a few of the parts in between
-      int addresses = rand() % 4 == 0;
+      int addresses = rand() % 4 == 0, open = !addresses && rand() % 4 == 0;
+      while (open && limit--) size += strlen(strcpy(page + size, OPEN[rand() % (sizeof(OPEN) / sizeof(*OPEN))]));
       while (addresses && limit--) size += strlen(strcpy(page + size, ADDRESSES[rand() % (sizeof(ADDRESSES) / sizeof(*ADDRESSES))]));
-      while (!addresses && limit--) {
+      while (!addresses && !open && limit--) {
         if (plain) {
           const char *part = PLAIN[rand() % (sizeof(PLAIN) / sizeof(*PLAIN))];
           while (*part == '\n' && size && page[size - 1] == ' ') size--;

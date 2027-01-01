@@ -930,9 +930,13 @@ static const char *part_end(const char *p, const char *end) { // NULL: not sure
     }
     if ((is_marker || *text == '>') && has_fence(text, line)) return NULL;
     if (n >= (item ? item : 4)) { // in the item, or code
-      if (item && *text == '<' && past_html(text, end)) return NULL;
+      // In a text, md4c takes it as HTML however far in it is
+      if ((item || !after_empty) && *text == '<') {
+        if (past_html(text, end)) return NULL;
+        in_html = 1;
+      }
       if (item && (!memcmp(text, "```", 3) || !memcmp(text, "~~~", 3))) {
-        if (!(p = past_inner_fence(text, end, n, item))) return NULL;
+        if (in_html || !(p = past_inner_fence(text, end, n, item))) return NULL;
       } else {
         p = line + 1;
       }
