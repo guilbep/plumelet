@@ -835,6 +835,9 @@ int image_shrink(const uint8_t *data, size_t size, Bytes *same_kind, Bytes *webp
   int is_jpeg = size > 4 && data[0] == 0xff && data[1] == 0xd8;
   if (size > INT32_MAX || (!is_png && !is_jpeg)) return 0;
   if (!stbi_info_from_memory(data, size, &width, &height, &channels) || (int64_t)width * height > MOST_PIXELS) return 0;
+  // 16 by 16 pixels take 6 bits or more. With far fewer the size is a mistake,
+  // and would cost a minute and gigabytes for nothing.
+  if (is_jpeg && (int64_t)width * height / 1000 > (int64_t)size) return 0;
   if (is_png ? !read_png(data, size, &extra) : (channels = read_jpeg(data, size, &extra, &bare)) != 1 && channels != 3) {
     free(extra.profile.p), free(extra.chunks.p), free(bare.p);
     return 1; // it moves, or its colours are those of a printer

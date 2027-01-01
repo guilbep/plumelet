@@ -123,6 +123,17 @@ const check = async (name, original) => {
   }
 };
 for (const [name, image] of Object.entries(cases)) await check(name, await image.toBuffer());
+
+// Tiny, and says that it has 182 million pixels
+const huge = await flat(400, 277).jpeg().toBuffer();
+let frame = 2;
+while (huge[frame + 1] !== 0xc0) frame += 2 + huge.readUInt16BE(frame + 2);
+huge.writeUInt16BE(13000, frame + 5);
+huge.writeUInt16BE(14000, frame + 7);
+writeFileSync(input, huge);
+if (spawnSync(program, [input, small, webp]).status !== 1)
+  problems.push("a false size is believed");
+
 for (const file of files) await check(basename(file), readFileSync(file));
 if (totals.small > totals.sharp * 1.2 || totals.webp > totals.sharpWebp * 1.1)
   problems.push("larger than sharp's");
