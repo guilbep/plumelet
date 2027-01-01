@@ -369,6 +369,30 @@ test("the template language", () => {
   );
 });
 
+test("only pages with a link to nothing are made again, until it leads somewhere", () => {
+  const { dir, edit } = site({
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/a.en.md": "[x](/en/gone) [y](/en/gone)",
+    "src/pages/b.en.md": "[x](/en/gone)",
+    "src/pages/c.en.md": "text",
+  });
+  build(dir);
+  for (let i = 0; i < 2; i++) {
+    const { out } = build(dir);
+    assert.match(
+      out,
+      /1 problem found:\n +\/en\/gone does not exist: linked from a.en.md and 1 more/,
+    );
+    assert.match(out, /^2 pages made/m);
+  }
+  edit({ "src/pages/a.en.md": "text" });
+  assert.match(build(dir).out, /linked from b.en.md\n2 pages made/);
+  assert.match(build(dir).out, /linked from b.en.md\n1 pages made/);
+  edit({ "src/pages/gone.en.md": "here" });
+  assert.doesNotMatch(build(dir).out, /problem/);
+  assert.match(build(dir).out, /^0 pages made/m);
+});
+
 test("reports missing translations; `checks` can make that an error", () => {
   const { dir, edit } = site({ "src/layouts/main.html": "{{ t only }}{{ t nope }}" });
   const result = build(dir);

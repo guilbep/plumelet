@@ -166,13 +166,15 @@ static int64_t modified(const char *path) { // in nanoseconds; 0: there is none
 // A number for its size and date, which is another one once it changed. Newer is
 // not enough to ask for: a file that is moved here keeps its old date.
 typedef struct { int64_t size, time; uint64_t stamp; } Look; // all 0: there is none
+static Look look_of(const struct stat *s) {
+  int64_t time = s->st_mtim.tv_sec * 1000000000LL + s->st_mtim.tv_nsec;
+  uint64_t h = ((uint64_t)time ^ (uint64_t)s->st_size * 0x9E3779B97F4A7C15u) * 0xBF58476D1CE4E5B9u;
+  h ^= h >> 31;
+  return (Look){s->st_size, time, h + !h};
+}
 static Look look_at(const char *path) {
   struct stat s;
-  if (stat(path, &s) || !S_ISREG(s.st_mode)) return (Look){0};
-  int64_t time = s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec;
-  uint64_t h = ((uint64_t)time ^ (uint64_t)s.st_size * 0x9E3779B97F4A7C15u) * 0xBF58476D1CE4E5B9u;
-  h ^= h >> 31;
-  return (Look){s.st_size, time, h + !h};
+  return stat(path, &s) || !S_ISREG(s.st_mode) ? (Look){0} : look_of(&s);
 }
 static uint64_t stamp_of(const char *path, int64_t *newest) {
   Look look = look_at(path);
@@ -181,7 +183,8 @@ static uint64_t stamp_of(const char *path, int64_t *newest) {
 }
 
 // Appends the file, and leaves `slack` zero bytes after it. 0: there is none.
-static int read_into(Buf *b, const char *path, size_t slack) {
+// `look`: what it was like before it was read.
+static int read_and_look(Buf *b, const char *path, size_t slack, Look *look) {
   int f = open(path, O_RDONLY);
   if (f < 0) {
     if (errno == ENOENT) return 0;
@@ -189,6 +192,7 @@ static int read_into(Buf *b, const char *path, size_t slack) {
   }
   struct stat s;
   if (fstat(f, &s)) fail("%s: %s", path, strerror(errno));
+  *look = look_of(&s);
   reserve(b, s.st_size + slack);
   ssize_t n;
   size_t end = b->n + s.st_size;
@@ -197,6 +201,8 @@ static int read_into(Buf *b, const char *path, size_t slack) {
   if (slack) memset(b->p + b->n, 0, slack);
   return 1;
 }
+
+static int read_into(Buf *b, const char *path, size_t slack) { return read_and_look(b, path, slack, &(Look){0}); }
 
 // Lines that end as on Windows, as the others. The slack stays.
 static void unix_lines(Buf *b) {

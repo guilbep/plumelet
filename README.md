@@ -22,15 +22,23 @@ In `dev`, a change to a stylesheet shows in 3 to 15 ms, without loading the page
 
 ## Speed
 
-[![Build times of Plumelet, vite-ssr-i18n-basic, Hugo, Eleventy, Astro, VitePress and Zensical](https://github.com/guilbep/plumelet/raw/benchmarks/results.svg)](https://github.com/guilbep/plumelet/tree/benchmarks)
+[![Build times of Plumelet, Blades, Zola, vite-ssr-i18n-basic, Hugo, Eleventy, Astro, VitePress and Zensical](https://github.com/guilbep/plumelet/raw/benchmarks/results.svg)](https://github.com/guilbep/plumelet/tree/benchmarks)
 
-Measured [every week](.github/workflows/benchmark.yml) with the latest version of each tool, the best of 3 runs of the whole process. Half of the pages are in English and half in French, all different, in a plain layout without syntax highlighting. It is not the same job for each:
+Measured [every week](.github/workflows/benchmark.yml) with the latest version of each tool, the best of 3 to 15 runs of the whole process. The layout is plain, without syntax highlighting. The first site has a bit of everything, half in English and half in French. The second has the posts of [a benchmark by the maker of Eleventy](https://github.com/zachleat/bench-framework-markdown). It is not the same job for each:
 
 - VitePress also makes a client-side app, and Zensical a full documentation theme, with a search index and a menu of all pages on each page.
-- Plumelet and vite-ssr-i18n-basic also minify the HTML and write sitemaps, which the others were not asked to.
+- Plumelet and vite-ssr-i18n-basic also minify the HTML and look for links that lead nowhere.
+- Blades and Zola, like most, make all pages each time. Only Plumelet and "its fastest" make just those that changed.
 - "Its fastest" is vite-ssr-i18n-basic with its own build command and `incremental`.
 
 On your machine: `./build.sh && node bench/compare.mjs <folder>`.
+
+It uses all the cores that it may, up to 64, but the disk sets the pace: with one core, some nine tenths of the time of a first build are the system's, to read and write the files. The system also makes one file at a time in a folder. So more cores help less and less, and least of all with all pages in one folder:
+
+| First build of 8,000 pages, ms | 1 core | 2 | 4 |
+| - | - | - | - |
+| In 100 folders | 109 | 68 | 40 |
+| In one folder | 133 | 90 | 95 |
 
 Starting any program takes 1.6 ms of that, and the disk most of the rest: a program that only creates 2,000 files of this size needs 7.6 ms. So with all four cores the assembly hardly shows in the whole; it does in the processor's time below. `node test/bench.mjs` measures Plumelet with its assembly and without, the plugin, and the Markdown converters alone:
 

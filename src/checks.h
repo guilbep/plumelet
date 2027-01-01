@@ -13,7 +13,7 @@ static int leads_to_file(Str path) {
 }
 
 static int by_link(const void *a, const void *b) {
-  const Str *x = a, *y = b; // path, link, page
+  const Str *x = a, *y = b; // path, link, file, and which page is being made
   int order = compare(x[0], y[0]);
   return order ? order : compare(x[2], y[2]);
 }
@@ -24,15 +24,17 @@ static int report(Worker *workers, int count) {
   for (int w = 0; w < count; w++) {
     for (size_t i = 0; i < workers[w].links.count; i++) push(&links, workers[w].links.items[i]);
   }
-  if (links.count) qsort(links.items, links.count / 3, 3 * sizeof(Str), by_link);
+  if (links.count) qsort(links.items, links.count / 4, 4 * sizeof(Str), by_link);
   List problems = {0};
   for (size_t i = 0; i < untranslated.list.count; i++) push(&problems, GLUE(untranslated.list.items[i], untranslated_in.items[i]));
   sort_texts(&problems);
   for (size_t i = 0; i < links.count;) {
     Str *link = &links.items[i];
+    size_t first = i;
     int more = 0;
-    for (i += 3; i < links.count && same(links.items[i], link[0]); i += 3) more += !same(links.items[i + 2], links.items[i - 1]);
+    for (i += 4; i < links.count && same(links.items[i], link[0]); i += 4) more += !same(links.items[i + 2], links.items[i - 2]);
     if (leads_to_file(link[0])) continue;
+    for (size_t k = first; k < i; k += 4) making = links.items[k + 3].n, mistake();
     Str written = same(link[0], link[1]) ? S("") : text(" (written \"%.*s\")", ARG(link[1]));
     Str others = more ? text(" and %d more", more) : S("");
     push(&problems, text("%.*s%.*s does not exist: linked from %.*s%.*s", ARG(link[0]), ARG(written), ARG(link[2]), ARG(others)));

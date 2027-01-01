@@ -16,7 +16,7 @@
 #endif
 
 #define LOCALES 16
-#define VERSION "0.1.0"
+#define VERSION "0.1.1"
 #define THREADS 64
 
 typedef struct {
@@ -42,6 +42,13 @@ static uint64_t shared_stamp, language_stamp[LOCALES], asset_stamp;
 static int64_t shared_time, language_time[LOCALES], asset_time, newest_page; // of the newest of them
 static Str *outputs; // of each page, by language
 static uint64_t *stamps, *stamps_before; // the same, of its source
+// Pages with a link to nothing are made again by the next build, which so reports
+// it again. Those of this build, and of the last. `making`: the one that a thread
+// is at, + 1. Other mistakes may come from what pages share: after those
+// (`all_mistaken`) it makes them all.
+static char *mistaken, *mistaken_before, all_mistaken;
+static PER_THREAD size_t making;
+static void mistake(void) { *(making ? &mistaken[making - 1] : &all_mistaken) = 1; }
 static int make_all, remake, remake_language[LOCALES], listed_changed, state_changed;
 // In dev: what changed since the last build, when the system told it all. The
 // others are as they were, and are not looked at.
@@ -76,8 +83,18 @@ static int processors(void) {
 #ifdef __TINYC__
   return 1;
 #endif
-  long n = sysconf(_SC_NPROCESSORS_ONLN);
-  return n < 1 ? 1 : n > THREADS ? THREADS : (int)n;
+  static long n;
+  if (n) return n;
+  n = sysconf(_SC_NPROCESSORS_ONLN);
+#ifdef __linux__ // a container may be allowed less than the machine has
+  cpu_set_t allowed;
+  if (!sched_getaffinity(0, sizeof(allowed), &allowed)) n = CPU_COUNT(&allowed);
+  FILE *f = n > 2 ? fopen("/sys/fs/cgroup/cpu.max", "r") : NULL;
+  long time, of;
+  if (f && fscanf(f, "%ld %ld", &time, &of) == 2 && of > 0 && (time + of - 1) / of < n) n = (time + of - 1) / of;
+  if (f) fclose(f);
+#endif
+  return n = n < 1 ? 1 : n > THREADS ? THREADS : n;
 }
 typedef struct { void (*each)(void *, size_t); void *with; size_t count, step; int next; } Work;
 static void *do_work(void *arg) {
@@ -222,17 +239,20 @@ static Str output_of(Page *page, int l) {
 // What the source of a page is like: looked at once in a build, and before it is
 // read, by whatever comes first. Otherwise a file that is saved in between would
 // have its new stamp next to what was read before, and stay like that.
+enum { AT_A_TIME = 16 };
 static Look *sources; // by page and language; of a shared file, at the first one that has it
-static Look look_at_source(size_t i, int l) {
-  static pthread_mutex_t locks[16] = {[0 ... 15] = PTHREAD_MUTEX_INITIALIZER};
+static Look look_at_source(size_t i, int l, Look *known) {
+  // A lock for the pages that a thread takes at a time: others seldom wait for it
+  static struct { _Alignas(64) pthread_mutex_t lock; } locks[16] = {[0 ... 15] = {PTHREAD_MUTEX_INITIALIZER}};
+  pthread_mutex_t *lock = &locks[i / AT_A_TIME % 16].lock;
   Page *page = &pages[i];
   int first = 0;
   while (!same(page->file[first], page->file[l])) first++;
   Look *look = &sources[i * locale_count + first];
-  pthread_mutex_lock(&locks[i % 16]);
-  if (!look->stamp) *look = look_at(GLUE(S("src/pages/"), page->file[l]).p);
+  pthread_mutex_lock(lock);
+  if (!look->stamp) *look = known ? *known : look_at(GLUE(S("src/pages/"), page->file[l]).p);
   Look found = *look;
-  pthread_mutex_unlock(&locks[i % 16]);
+  pthread_mutex_unlock(lock);
   return found;
 }
 
@@ -307,7 +327,7 @@ static void read_item(void *listed, size_t i) {
   Listed *list = listed;
   Page *page = list->pages[i];
   Buf b = {0};
-  look_at_source(page - pages, list->l);
+  look_at_source(page - pages, list->l, NULL);
   read_into(&b, GLUE(S("src/pages/"), page->file[list->l]).p, 1);
   unix_lines(&b);
   Item item = {.key = page->key, .path = page->path[list->l]};
@@ -389,6 +409,7 @@ static void missing_translation(int l, Str key, const char *file, int shown) {
   Str message = text("src/data/%.*s.json has no \"%.*s\": ", ARG(locales[l]), ARG(key));
   Str in = shown ? text("%s shows the \"%.*s\" text", file, ARG(locales[default_locale])) : text("%s shows the key", file);
   pthread_mutex_lock(&lock);
+  all_mistaken = 1;
   int at = found_in(&untranslated, message);
   if (at < 0) add_name(&untranslated, message), push(&untranslated_in, in);
   else if (compare(in, untranslated_in.items[at]) < 0) untranslated_in.items[at] = in;
@@ -879,10 +900,11 @@ static void check_link(Worker *w, Str url, Str link, Page *page, int l) {
   url.n = n;
   if (path_index[place_of_path(url)]) return;
   // Not a page: looked at once all is made
-  for (size_t i = w->links.count; i >= 3 && i + 96 > w->links.count; i -= 3) if (same(w->links.items[i - 3], url)) return;
+  for (size_t i = w->links.count; i >= 4 && i + 128 > w->links.count && w->links.items[i - 1].n == making; i -= 4) if (same(w->links.items[i - 4], url)) return;
   push(&w->links, (Str){zero_ended(url), url.n});
   push(&w->links, (Str){zero_ended(link), link.n});
   push(&w->links, page->file[l]);
+  push(&w->links, (Str){NULL, making});
 }
 
 static void put_url(Worker *w, Buf *out, Str link, Page *page, int l, int is_href) {
@@ -919,8 +941,16 @@ static void rewrite(Worker *w, Page *page, int l) {
 // in UNFINISHED then.
 static void drop_state(void), make_extras(void);
 #include "plan.h"
+static void read_page(Worker *w, Page *page, int l) {
+  const char *input = GLUE(S("src/pages/"), page->file[l]).p;
+  Look look;
+  w->source.n = 0;
+  if (!read_and_look(&w->source, input, MD_SLACK, &look)) fail("%s is gone", input);
+  look_at_source(page - pages, l, &look);
+  unix_lines(&w->source);
+}
 static void make_page(Worker *w, Page *page) {
-  Str read = {0}, source = {0};
+  Str read = {0}, parsed = {0}, source = {0}, template = {0};
   Node *nodes = NULL;
   for (int l = 0; l < locale_count; l++) {
     if (!page->file[l].n || !page->path[l].n) continue;
@@ -930,11 +960,14 @@ static void make_page(Worker *w, Page *page) {
     Str output = outputs[at];
     int64_t newest = language_time[l] > shared_time ? language_time[l] : shared_time;
     if (page->lists[l] && newest_page > newest) newest = newest_page;
-    int is_known = stamps_before[at] && as_before(S("src/pages/"), page->file[l]);
-    Look look = is_known ? (Look){.stamp = stamps_before[at]} : look_at_source(page - pages, l);
+    int must = remake || remake_language[l] || mistaken_before[at];
+    making = at + 1;
+    if (must && page->markdown[l] && !same(read, page->file[l])) read = page->file[l], read_page(w, page, l); // and looks at it
+    int is_known = !must && stamps_before[at] && as_before(S("src/pages/"), page->file[l]);
+    Look look = is_known ? (Look){.stamp = stamps_before[at]} : look_at_source(page - pages, l, NULL);
     stamps[at] = look.stamp;
     if (look.time > newest) newest = look.time;
-    if (!remake && !remake_language[l] && stamps[at] == stamps_before[at] && !(page->lists[l] && listed_changed) &&
+    if (!must && stamps[at] == stamps_before[at] && !(page->lists[l] && listed_changed) &&
         (is_known || modified(output.p) > newest)) { w->same++; continue; } // at the same instant: it may be older
     if (!w->made) drop_state();
     w->made++;
@@ -943,11 +976,9 @@ static void make_page(Worker *w, Page *page) {
     Plan *plan = NULL;
     if (page->markdown[l]) {
       // Languages mostly share the text: it is parsed once
-      if (!same(read, page->file[l])) {
-        read = page->file[l];
-        w->source.n = 0;
-        if (!read_into(&w->source, input, MD_SLACK)) fail("%s is gone", input);
-        unix_lines(&w->source);
+      if (!same(parsed, page->file[l])) {
+        if (!same(read, page->file[l])) read = page->file[l], read_page(w, page, l);
+        parsed = read;
         source = as_str(w->source);
         source = from(source, read_fields(source, &w->fields, read));
         if (source.n && source.p[source.n - 1] != '\n') ((char *)source.p)[source.n++] = '\n';
@@ -963,7 +994,7 @@ static void make_page(Worker *w, Page *page) {
       page->lists[l] = worked->lists_pages;
     } else {
       Build b = {.locale = l, .file = input, .title = constant(page->key), .body = constant(S(""))};
-      if (!same(read, page->file[l])) nodes = read_template(str(input)), read = page->file[l];
+      if (!same(template, page->file[l])) nodes = read_template(str(input)), template = page->file[l];
       work_out(&b, &own, nodes, NULL);
       int lists = b.lists_pages;
       w->fields.count = 0;
@@ -1002,20 +1033,23 @@ static void make_page(Worker *w, Page *page) {
   }
 }
 
-static size_t next_page;
-static pthread_mutex_t next_lock = PTHREAD_MUTEX_INITIALIZER;
+// Each thread has its own part of the pages, and then helps with the others: the
+// system makes one file at a time in a folder, so side by side they would wait
+static struct { _Alignas(64) int next; } parts[THREADS];
+static int part_count;
+static Worker workers[THREADS];
 static void *work(void *arg) {
   Worker *w = arg;
   w->markdown = md_new();
   if (w->makes_extras) make_extras();
-  for (;;) {
-    pthread_mutex_lock(&next_lock);
-    size_t at = next_page;
-    next_page += 16;
-    pthread_mutex_unlock(&next_lock);
-    if (at >= page_count) return NULL;
-    for (size_t i = at; i < at + 16 && i < page_count; i++) make_page(w, &pages[i]);
+  size_t pieces = (page_count + AT_A_TIME - 1) / AT_A_TIME;
+  for (int k = 0; k < part_count; k++) {
+    size_t part = (w - workers + k) % part_count, end = pieces * (part + 1) / part_count;
+    for (size_t at; (at = pieces * part / part_count + NEXT(parts[part].next)) < end;) {
+      for (size_t i = at * AT_A_TIME; i < (at + 1) * AT_A_TIME && i < page_count; i++) make_page(w, &pages[i]);
+    }
   }
+  return NULL;
 }
 
 // ---- The site
@@ -1298,8 +1332,8 @@ static int build(void) { // returns what the program does
   write_manifest();
 
   int threads = processors();
-  if ((size_t)threads > page_count / 16 + 1) threads = page_count / 16 + 1;
-  static Worker workers[THREADS];
+  if ((size_t)threads > page_count / AT_A_TIME + 1) threads = page_count / AT_A_TIME + 1;
+  part_count = threads;
   pthread_t ids[THREADS];
   workers[0].makes_extras = 1;
   for (int i = 1; i < threads; i++) if (pthread_create(&ids[i], NULL, work, &workers[i])) fail("cannot start a thread");
@@ -1311,7 +1345,7 @@ static int build(void) { // returns what the program does
     unchanged += workers[i].same;
   }
   int problems = report(workers, threads);
-  if (problems) shared_stamp = 0; // the next build makes all pages, and reports them again
+  if (all_mistaken) shared_stamp = 0;
   if (made || state_changed || problems) write_file(STATE, page_list()), unlink(UNFINISHED);
   clock_gettime(CLOCK_MONOTONIC, &stop);
   printf("%d pages made, %d unchanged, in %.1f ms\n", made, unchanged,
