@@ -7,28 +7,28 @@ Build times. Written every week by
 
 | | First build | Nothing changed | One page edited | First build, next to ours |
 |---|--:|--:|--:|--:|
-| **Plumelet** 0.1.2 | **48.4 ms** | **5.6 ms** | **6.0 ms** | 1× |
-| Blades 0.6.0 | 121 ms | 223 ms | 238 ms | 2.5× |
-| Zola 0.23.6 | 301 ms | 378 ms | 378 ms | 6.2× |
-| vite-ssr-i18n-basic 4.3.0 | 758 ms | 595 ms | 696 ms | 16× |
-| vite-ssr-i18n-basic, its fastest 4.3.0 | 716 ms | 157 ms | 270 ms | 15× |
-| Hugo 0.172.1 | 1.3 s | 1.3 s | 1.4 s | 26× |
-| Eleventy 3.2.0 | 1.6 s | 1.7 s | 1.8 s | 33× |
-| Astro 7.5.3 | 3.6 s | 3.3 s | 3.5 s | 75× |
-| VitePress 1.6.4 | 22.1 s | 22.2 s | 22.0 s | 460× |
-| Zensical 0.1.8 | 50.1 s | 7.8 s | 7.9 s | 1,000× |
+| **Plumelet** 0.1.2 | **55.7 ms** | **7.1 ms** | **7.0 ms** | 1× |
+| Blades 0.6.0 | 149 ms | 220 ms | 259 ms | 2.7× |
+| Zola 0.23.6 | 356 ms | 435 ms | 431 ms | 6.4× |
+| vite-ssr-i18n-basic 4.3.0 | 917 ms | 696 ms | 864 ms | 16× |
+| vite-ssr-i18n-basic, its fastest 4.3.0 | 878 ms | 182 ms | 300 ms | 16× |
+| Hugo 0.172.1 | 1.6 s | 1.5 s | 2.2 s | 28× |
+| Eleventy 3.2.0 | 2.0 s | 2.1 s | 2.2 s | 35× |
+| Astro 7.5.3 | 4.3 s | 3.9 s | 4.1 s | 77× |
+| VitePress 1.6.4 | 26.2 s | 26.4 s | 26.6 s | 470× |
+| Zensical 0.1.8 | 62.0 s | 8.0 s | 8.5 s | 1,100× |
 
 ## 4,000 pages of plain text, from Zach Leatherman's benchmark
 
 | | First build | Nothing changed | One page edited | First build, next to ours |
 |---|--:|--:|--:|--:|
-| **Plumelet** 0.1.2 | **75.9 ms** | **13.5 ms** | **12.2 ms** | 1× |
-| Blades 0.6.0 | 161 ms | 441 ms | 544 ms | 2.1× |
-| Zola 0.23.6 | 500 ms | 463 ms | 452 ms | 6.6× |
-| vite-ssr-i18n-basic 4.3.0 | 694 ms | 889 ms | 949 ms | 9.1× |
-| vite-ssr-i18n-basic, its fastest 4.3.0 | 665 ms | 264 ms | 343 ms | 8.8× |
-| Hugo 0.172.1 | 613 ms | 669 ms | 828 ms | 8.1× |
-| Eleventy 3.2.0 | 1.7 s | 1.8 s | 2.1 s | 22× |
+| **Plumelet** 0.1.2 | **86.6 ms** | **14.5 ms** | **13.6 ms** | 1× |
+| Blades 0.6.0 | 186 ms | 493 ms | 665 ms | 2.1× |
+| Zola 0.23.6 | 343 ms | 505 ms | 488 ms | 4× |
+| vite-ssr-i18n-basic 4.3.0 | 800 ms | 931 ms | 1.1 s | 9.2× |
+| vite-ssr-i18n-basic, its fastest 4.3.0 | 802 ms | 320 ms | 409 ms | 9.3× |
+| Hugo 0.172.1 | 789 ms | 779 ms | 1.1 s | 9.1× |
+| Eleventy 3.2.0 | 2.0 s | 3.4 s | 2.6 s | 23× |
 
-2 × AMD EPYC 9V45 96-Core Processor, Node v24.24.0. Machines differ from one week to the next: compare the tools with each
+2 × AMD EPYC 9V74 80-Core Processor, Node v24.24.0. Machines differ from one week to the next: compare the tools with each
 other, not with last week. All results are in [history.jsonl](./history.jsonl).
