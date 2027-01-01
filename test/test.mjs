@@ -981,6 +981,94 @@ test("new makes a site, build fills it and preview serves that", async (t) => {
   assert.match(run("--help").stdout, /plumelet new <folder>/);
 });
 
+test("a .webp that there is not is the image itself", async () => {
+  const photo = await picture(400, "jpeg");
+  const { dir, page, edit } = site({
+    "site.json": '{ "images": false }',
+    "src/assets/images/trip/sea.jpg": photo,
+    "src/layouts/main.html": "{{ asset /assets/images/sea.webp }} {{ raw body }}",
+    "src/pages/about.md": "![Sea](/assets/images/trip/sea.webp)\n",
+  });
+  const { status, out } = build(dir);
+  assert.equal(status, 0, out);
+  assert.doesNotMatch(out, /problem/);
+  const [name] = files(join(dir, "dist/assets/images"));
+  const path = `/assets/images/${name}`;
+  assert.match(name, /^sea\.\w{8}\.jpg$/);
+  assert.equal(page("en/about.html"), `${path} <p><img src="${path}" alt="Sea"></p>`);
+  // One made by hand comes first, wherever it is
+  edit({ "src/assets/images/sea.webp": await picture(10, "webp") });
+  assert.equal(build(dir).status, 0);
+  assert.match(page("en/about.html"), /^\/assets\/images\/sea\.\w{8}\.webp /);
+});
+
+test(
+  "dev does not wait for images, and the next build makes them smaller",
+  { skip: program.endsWith("-dev") },
+  async () => {
+    const photo = await picture(400, "jpeg");
+    const { dir, page, edit } = site({
+      "src/assets/images/sea.jpg": photo,
+      "src/pages/about.md": "![Sea](/assets/images/sea.webp)\n",
+    });
+    const dev = async (change) => {
+      const server = spawn(program, ["dev", dir, "--port", "0"]);
+      let out = "";
+      const until = (pattern) =>
+        new Promise((done, fail) => {
+          const look = () => pattern.test(out) && done(out);
+          server.stdout.on("data", (data) => ((out += data), look()));
+          server.on("exit", () => fail(new Error(out)));
+          look();
+        });
+      await until(/http:\S+/);
+      if (change) {
+        edit(change);
+        await until(/pages made[^]*pages made/);
+      }
+      const ended = new Promise((done) => server.on("exit", done));
+      server.kill();
+      await ended;
+      return out;
+    };
+    const image = () => /src="([^"]*)"/.exec(page("en/about.html"))[1];
+    const shown = () => readFileSync(join(dir, "dist", image()));
+
+    assert.match(await dev(), /1 image stays as it is/);
+    assert.match(image(), /\.jpg$/);
+    assert.deepEqual(shown(), photo);
+    // Again, and with a change of a page: nothing to tell
+    assert.doesNotMatch(await dev({ "src/pages/new.md": "# New\n" }), /image|problem/);
+    assert.deepEqual(shown(), photo);
+
+    assert.match(build(dir).out, /1 image made smaller/);
+    assert.match(image(), /\.webp$/);
+    assert.equal((await sharp(shown()).metadata()).format, "webp");
+    const jpeg = files(join(dir, "dist/assets/images")).find((name) => name.endsWith(".jpg"));
+    assert.ok(readFileSync(join(dir, "dist/assets/images", jpeg)).length < photo.length);
+    assert.match(build(dir).out, /^0 pages made/m);
+
+    // What is made smaller already is so in dev too
+    assert.doesNotMatch(await dev(), /stays|[1-9]\d* pages made/);
+    assert.match(image(), /\.webp$/);
+    // Until it is another image
+    const other = await picture(300, "jpeg");
+    assert.match(await dev({ "src/assets/images/sea.jpg": other }), /1 image stays as it is/);
+    assert.deepEqual(shown(), other);
+    const result = build(dir).out;
+    assert.match(result, /1 image made smaller/);
+    // The same as a build of nothing
+    const before = files(join(dir, "dist")).map((name) => [name, page(name)]);
+    rmSync(join(dir, "dist"), { recursive: true });
+    rmSync(join(dir, ".plumelet"), { recursive: true });
+    build(dir);
+    assert.deepEqual(
+      files(join(dir, "dist")).map((name) => [name, page(name)]),
+      before,
+    );
+  },
+);
+
 const picture = (width, format) =>
   sharp({ create: { width, height: 90, channels: 3, background: "#c42" } })
     [format]()

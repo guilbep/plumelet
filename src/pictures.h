@@ -1,7 +1,8 @@
 // pictures.h: src/assets/images. Each gets its hash in its name; photos also get
 // smaller, and a WebP version. That is slow, so it is done once: .plumelet/cache
 // keeps the results, and .plumelet/images what each file was. One that did not
-// change since is not even read. Included by plumelet.c.
+// change since is not even read. `plumelet dev` does not wait for it: what the
+// cache lacks is shown as it is, until the next `plumelet`. Included by plumelet.c.
 #include "images.h"
 
 #define PICTURES ".plumelet/images"
@@ -14,7 +15,9 @@ typedef struct {
   long long size, time;
   Str path, webp;        // where they are on the site; no `webp`: there is none
   int shrinks, has_webp; // whether to try
+  int has_own_webp;      // made by hand
   int made;              // 1: now, 2: it was broken
+  int waits;             // as it is, until a build that is not for dev
   size_t before, after;
 } Picture;
 
@@ -53,7 +56,11 @@ static void make_picture(Picture *p) {
   if (p->shrinks) {
     Str cached = text(CACHE "/%.*s-%zu-" IMAGES_VERSION, ARG(hash), original.n), cached_webp = text("%.*s.webp", ARG(cached));
     // The WebP comes last: with it, both are there. An empty one stands for "no use".
-    if (!read_into(&webp, cached_webp.p, 0) || !read_into(&small, cached.p, 0)) {
+    int is_cached = read_into(&webp, cached_webp.p, 0) && read_into(&small, cached.p, 0);
+    if (!is_cached && is_dev) {
+      webp.n = small.n = 0;
+      p->waits = 1;
+    } else if (!is_cached) {
       static int told;
       if (many && !SET_ONCE(told)) puts("making images smaller: this is only slow the first time"), fflush(stdout);
       Bytes made[2];
@@ -156,12 +163,13 @@ static void make_images(int threads) {
   }
   // A .webp made by hand is used instead
   List own_webp = {0};
+  int waited_for = 0;
   for (size_t i = 0; i < picture_count; i++) if (ends(pictures[i].file, S(".webp")) && !starts(pictures[i].name, S(BESIDE))) push(&own_webp, pictures[i].file);
   if (own_webp.count) qsort(own_webp.items, own_webp.count, sizeof(Str), by_text);
   for (size_t i = 0; i < picture_count; i++) {
     Picture *p = &pictures[i];
     Str extension = extension_of(p->file), own = text("%.*s.webp", (int)(p->file.n - extension.n), p->file.p);
-    if (own_webp.count && bsearch(&own, own_webp.items, own_webp.count, sizeof(Str), by_text)) p->has_webp = 0;
+    if (own_webp.count && bsearch(&own, own_webp.items, own_webp.count, sizeof(Str), by_text)) p->has_webp = 0, p->has_own_webp = 1;
     // Both lists are in order of name. A line: name, size and time, path, WebP.
     Str was = S(""), line = S("");
     while (known.n) {
@@ -172,8 +180,13 @@ static void make_images(int threads) {
       if (compare(was, p->name) >= 0) break;
       known = rest;
     }
-    Str state = text("\t%lld %lld%s\t", p->size, p->time, p->has_webp ? "" : " one");
-    if (known.n && same(was, p->name) && starts(from(line, was.n), state)) {
+    Str state = text("\t%lld %lld%s\t", p->size, p->time, p->has_webp ? "" : " one"), waited = text("\t%lld %lld later\t", p->size, p->time);
+    int is_known = known.n && same(was, p->name);
+    if (is_known && starts(from(line, was.n), waited)) {
+      if (is_dev) p->waits = 1, state = waited;
+      else waited_for = 1;
+    }
+    if (is_known && starts(from(line, was.n), state)) {
       line = from(line, was.n + state.n);
       const char *tab = memchr(line.p, '\t', line.n);
       if (tab) {
@@ -181,7 +194,7 @@ static void make_images(int threads) {
         if (modified(text("dist%.*s", ARG(path)).p) && (!webp.n || modified(text("dist%.*s", ARG(webp)).p))) p->path = path, p->webp = webp;
       }
     }
-    if (!p->path.n) to_make++, slow += p->shrinks;
+    if (!p->path.n) to_make++, slow += p->shrinks, p->waits = 0;
   }
   many = slow > 20, spare = (size_t)threads > slow;
 
@@ -196,24 +209,29 @@ static void make_images(int threads) {
 
   Buf now = {0};
   add(&now, first);
-  size_t made = 0, before = 0, after = 0;
+  size_t made = 0, before = 0, after = 0, waiting = 0;
   for (size_t i = 0; i < picture_count; i++) {
     Picture *p = &pictures[i];
     Str base = {p->file.p, p->file.n - extension_of(p->file).n};
     int is_beside = starts(p->name, S(BESIDE));
     if (is_beside) add_asset(GLUE(S("/pages/"), from(p->name, strlen(BESIDE))), (Str){NULL, 0}, p->webp.n ? p->webp : p->path);
     else add_asset(GLUE(S("/assets/images/"), p->file), (Str){NULL, 0}, p->path);
-    if (p->webp.n && !is_beside) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, p->webp);
+    // Who asks for a WebP that there is not gets the image itself
+    Str webp = p->webp.n ? p->webp : is_photo(p->file) && !p->has_own_webp ? p->path : S("");
+    if (webp.n && !is_beside) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, webp);
     if (p->name.n > p->file.n && !is_beside) { // with its folder as well: two of them can have an `image.png`
       add_asset(GLUE(S("/assets/images/"), p->name), (Str){NULL, 0}, p->path);
       base = (Str){p->name.p, p->name.n - extension_of(p->name).n};
-      if (p->webp.n) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, p->webp);
+      if (webp.n) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, webp);
     }
     if (p->made == 2) printf("src/%.*s: is no good image, and is copied as it is\n", ARG(is_beside ? from(p->name, 6) : GLUE(S("assets/images/"), p->name)));
+    waiting += p->waits;
     if (p->made == 1) made++, before += p->before, after += p->after;
-    add(&now, text("%.*s\t%lld %lld%s\t%.*s\t%.*s\n", ARG(p->name), p->size, p->time, p->has_webp ? "" : " one", ARG(p->path), ARG(p->webp)));
+    add(&now, text("%.*s\t%lld %lld%s\t%.*s\t%.*s\n", ARG(p->name), p->size, p->time, p->waits ? " later" : p->has_webp ? "" : " one", ARG(p->path), ARG(p->webp)));
   }
+  if (waited_for) remake = state_changed = 1, drop_state(); // pages have the paths
   if (!same(as_str(now), as_str(old))) {
+    if (waiting) printf("%zu image%s as %s: `plumelet` makes %s smaller\n", waiting, waiting > 1 ? "s stay" : " stays", waiting > 1 ? "they are" : "it is", waiting > 1 ? "them" : "it");
     forget_others(as_str(old));
     tidy_cache();
     write_file(PICTURES, as_str(now));
