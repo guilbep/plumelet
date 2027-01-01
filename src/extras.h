@@ -118,7 +118,51 @@ static void make_own(const char *source, const char *output, Page *page, int l, 
   write_extra(output, (Str){small, minify_html(as_str(html), small)});
 }
 
+// `"redirects": {"/old": "/new"}`: a page at the old address that leads to the new
+// one, with its `?` and `#`. Any host can do that.
+static Json *redirects(void) {
+  Json *all = get(settings, S("redirects"));
+  return all && all->type == '{' ? all->child : NULL;
+}
+static void check_redirects(void) {
+  for (Json *r = redirects(); r; r = r->next) {
+    if (!is_text(r) || !r->text.n || !starts(r->key, S("/")) || memmem(r->key.p, r->key.n, "..", 2) || memchr(r->key.p, 0, r->key.n)) {
+      fail("site.json: a redirect is \"/old\": \"/new\", not \"%.*s\"", ARG(r->key));
+    }
+    if (path_index[place_of_path(decoded(r->key))]) fail("site.json: there is a page at %.*s, which cannot be a redirect too", ARG(r->key));
+  }
+}
+static Str path_in(Str url) { // without `?` and `#`
+  size_t n = 0;
+  while (n < url.n && url.p[n] != '?' && url.p[n] != '#') n++;
+  return (Str){url.p, n};
+}
+static void make_redirects(void) {
+  for (Json *r = redirects(); r; r = r->next) {
+    Str old = decoded(r->key), path = path_in(r->text);
+    Buf to = {0}, b = {0}, in_html = {0};
+    if (*path.p == '/' && !starts(path, S("//"))) {
+      Buf address = {0};
+      for (Str p = decoded(path); p.n; p = from(p, 1)) {
+        if (strchr(" \"<>%?#", *p.p)) add(&address, text("%%%02X", (unsigned char)*p.p));
+        else add_char(&address, *p.p);
+      }
+      add(&to, as_str(address)), add(&to, from(r->text, path.n));
+    } else {
+      add(&to, r->text);
+    }
+    add_escaped(&in_html, as_str(to));
+    add(&b, S("<!doctype html><meta charset=\"utf-8\"><title>Moved</title><meta name=\"robots\" content=\"noindex\"><noscript><meta http-equiv=\"refresh\" content=\"0; url="));
+    add(&b, as_str(in_html)), add(&b, S("\"></noscript><a href=\"")), add(&b, as_str(in_html)), add(&b, S("\">")), add(&b, as_str(in_html));
+    add(&b, S("</a><script>const a = document.querySelector(\"a\"); a.search ||= location.search; a.hash ||= location.hash; location.replace(a.href)</script>\n"));
+    while (starts(old, S("/"))) old = from(old, 1);
+    Str end = !old.n || ends(old, S("/")) ? S("index.html") : ends(old, S(".html")) ? S("") : makes_folders ? S("/index.html") : S(".html");
+    write_extra(text("dist/%.*s%.*s", ARG(old), ARG(end)).p, as_str(b));
+  }
+}
+
 static void make_all_extras(const char *today) {
+  make_redirects();
   if (wanted("sitemaps", 1)) make_sitemaps(str(today));
 
   Buf list = {0};
@@ -260,7 +304,7 @@ static void make_extras(void) {
   mix(&stamp, stamp_of("public/site.webmanifest", &unused));
   Buf old = {0};
   read_into(&old, EXTRAS, 0);
-  Str rest = as_str(old), first = next_line(&rest);
+  Str rest = as_str(old), first = next_line(&rest), before = rest;
   int right = !make_all && !remake && take_stamp(&first) == stamp;
   while (right && rest.n) {
     Str line = next_line(&rest);
@@ -269,6 +313,15 @@ static void make_extras(void) {
   }
   if (right) return;
   make_all_extras(today);
+  while (before.n) { // those that are no longer made
+    Str line = next_line(&before);
+    take_stamp(&line);
+    int is_kept = !starts(line, S("dist/")) || memmem(line.p, line.n, "..", 2);
+    for (size_t i = 0; i < extras.count && !is_kept; i++) is_kept = same(extras.items[i], line);
+    for (size_t i = 0; i < page_count * locale_count && !is_kept; i++) is_kept = same(outputs[i], line);
+    for (size_t i = 0; i < public_files.count && !is_kept; i++) is_kept = same(from(line, 5), public_files.items[i]);
+    if (!is_kept && !unlink(zero_ended(line))) printf("removed %.*s\n", ARG(line));
+  }
   Buf list = {0};
   add_stamp(&list, '=', stamp), add_char(&list, '\n');
   for (size_t i = 0; i < extras.count; i++) add(&list, extras.items[i]), add_stamp(&list, '\t', stamp_of(extras.items[i].p, &unused)), add_char(&list, '\n');

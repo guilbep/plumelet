@@ -1,0 +1,14 @@
+{
+  "site": { "name": "My documentation", "description": "How things work here" },
+  "nav": {
+    "skip": "Skip to content",
+    "menu": "Menu",
+    "pages": "Pages",
+    "contents": "On this page",
+    "previous": "Previous",
+    "next": "Next",
+    "theme": "Light or dark",
+    "around": "Previous and next page"
+  },
+  "search": { "name": "Search", "none": "No results", "close": "Close" }
+}

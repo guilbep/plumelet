@@ -47,14 +47,19 @@ libraries() { # name, flags…
 }
 
 # The files of `plumelet new`, in the program: build/starter.h
-{
-  echo 'static const struct { const char *path; const unsigned char *data; size_t size; } STARTER[] = {'
-  find starter -type f ! -name ".*" ! -path "*/dist/*" ! -path "*/.plumelet/*" | LC_ALL=C sort | while read -r file; do
-    echo "{\"${file#starter/}\", (const unsigned char[]){"
+files_of() { # folder, name
+  echo "static const StarterFile $2[] = {"
+  find "$1" -type f ! -name ".*" ! -path "*/dist/*" ! -path "*/.plumelet/*" | LC_ALL=C sort | while read -r file; do
+    echo "{\"${file#"$1"/}\", (const unsigned char[]){"
     od -An -v -tu1 "$file" | sed 's/[0-9][0-9]*/&,/g'
     echo "}, $(wc -c < "$file")},"
   done
-  echo '};'
+  echo '{0}};'
+}
+{
+  echo 'typedef struct { const char *path; const unsigned char *data; size_t size; } StarterFile;'
+  files_of starter STARTER
+  files_of starter-docs DOCS
 } > build/starter.h
 
 case "${1:-release}" in
