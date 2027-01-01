@@ -24,6 +24,10 @@ static const char *PLAIN[] = {
   "\n- [ ] to do ", "\n- [x] done ", "\n\n---\n\n", "a\\_b ", "\\*c ", "[a@b.c](mailto:a@b.c) ", "[https://a.b/c](https://a.b/c) ",
   "\n\n<aside>\n\n", "\n\n</aside>\n\n", "\n\n<div>\nx\n</div>\n\n", "\n\n- a\n\n  b\n\n", "\n\n- a\n\n  ```\n  c\n\n  ```\n\n", "&nbsp; ", "<br>",
 };
+static const char *ADDRESSES[] = { // and what can be around and in them
+  "https://a.bc", "http://a.b", "https://", "http://", "www.a.b", "://", "a", "b1", "a", ".", ".", "/", "/", "-", "_", "+", "?", "?x=1", "&", "&y=", "=", "#", "#z", "(", ")", "[", "]", "](",
+  ",", ";", ":", "!", "%", "~", "*", "**", "\\", "\"", "<", ">", "|", "{", "}", "é", "“", " ", " ", " ", "\n", "\n\n", "![", "`", "@", "a@b.c", "&amp;", "\n- ", "\n| ", "# ",
+};
 #define COUNT (sizeof(PARTS) / sizeof(*PARTS))
 
 static char page[1 << 20], a[1 << 23], b[1 << 23], b2[1 << 23];
@@ -102,7 +106,9 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 1000; k++, pages++) {
       size_t size = 0, limit = 1 + rand() % 24, range = rand() % 3 ? COUNT : 79;
       int plain = rand() % 2; // mostly words, with a few of the parts in between
-      while (limit--) {
+      int addresses = rand() % 4 == 0;
+      while (addresses && limit--) size += strlen(strcpy(page + size, ADDRESSES[rand() % (sizeof(ADDRESSES) / sizeof(*ADDRESSES))]));
+      while (!addresses && limit--) {
         if (plain) {
           const char *part = PLAIN[rand() % (sizeof(PLAIN) / sizeof(*PLAIN))];
           while (*part == '\n' && size && page[size - 1] == ' ') size--;

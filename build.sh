@@ -94,9 +94,10 @@ case "${1:-release}" in
     flags="$flags $same -Isrc"
     ${CC:-cc} $flags -DCHECK_PLANS src/plumelet.c src/images.c $markdown src/*.S build/libraries-check.a -lpthread -lm -o build/plumelet-check & a=$!
     ${CC:-cc} $flags test/fuzz.c $markdown src/*.S -o build/fuzz & b=$!
+    ${CC:-cc} -O2 -Isrc test/fuzz.c $markdown src/*.S -o build/fuzz-fast & e=$! # tries four times as many
     ${CC:-cc} $flags test/minify-check.c -o build/minify-check & c=$!
     ${CC:-cc} $flags src/images.c test/shrink.c src/nearest-*.S build/libraries-check.a -lpthread -lm -o build/shrink & d=$!
-    all $a $b $c $d
+    all $a $b $c $d $e
     ;;
   *) echo "usage: build.sh [release|dev|check|package <name>]" >&2; exit 2 ;;
 esac

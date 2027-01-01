@@ -34,7 +34,11 @@ jobs:
       - run: PLUMELET=build/plumelet-check node --test test/test.mjs
       - name: The converters agree, with assembly and without, and with the plugin
         run: |
-          build/fuzz 30
+          # Each processor with its own random pages; the first failure ends it
+          build/fuzz 40 & a=$!
+          sleep 1; build/fuzz-fast 40 & b=$!
+          sleep 1; build/fuzz-fast 40 & c=$!
+          wait $a && wait $b && wait $c
           node test/compare.mjs build/fuzz 5000
           node test/fuzz-site.mjs 20
           node test/highlight.mjs

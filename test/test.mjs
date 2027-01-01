@@ -197,6 +197,20 @@ test("a list stays one list after two empty lines, wherever it is in the page", 
   assert.match(page("en/about.html"), /<ul> <li><p>one<\/p> <p>two <i>c<\/i><\/p> <\/li> <\/ul>/);
 });
 
+test("addresses in a text end where md4c ends them", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/about.md":
+      "http://a.b.(\n\nhttps://a.b/c?d=e&f. (http://a.b)\n\nhttp://a.b?c&amp;d\n",
+  });
+  assert.equal(build(dir).status, 0);
+  const link = (to) => `<a href="${to}">${to}</a>`;
+  assert.equal(
+    page("en/about.html"),
+    `<p>http://a.b.(</p> <p>${link("https://a.b/c?d=e&amp;f")}. (${link("http://a.b")})</p> <p>${link("http://a.b?c&amp;amp")}d</p>`,
+  );
+});
+
 test("line ends of Windows", () => {
   const text =
     "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";
