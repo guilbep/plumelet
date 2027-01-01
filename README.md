@@ -103,6 +103,8 @@ Flags (`-march=native`, link-time) changed little. Clang 18 instead of gcc 13 ma
 
 What is in `src/assets/images` gets its hash in its name. PNG and JPEG also get smaller, and a WebP version: `{{ asset /assets/images/photo.webp }}`. In Markdown it is `![Photo](/assets/images/photo.webp)`, with the image's folder when there is one. That takes 0.1 to 3 s for each photo, so it is done once: `.plumelet/cache` keeps the results. On CI, keep that folder between builds.
 
+`plumelet dev` does not wait for it: what is not in the cache yet is shown as it is, and the next `plumelet` makes it smaller. So run that before you put `dist/` online. `"images": false` in `site.json` leaves all images as they are; a `photo.webp` that there is not is then the `photo.jpg` itself.
+
 On 29 test photos, next to sharp as the plugin uses it:
 
 | | Plumelet | sharp |

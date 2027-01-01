@@ -16,7 +16,7 @@
 #endif
 
 #define LOCALES 16
-#define VERSION "0.1.1"
+#define VERSION "0.1.2"
 #define THREADS 64
 
 typedef struct {
@@ -51,6 +51,7 @@ static char *mistaken, *mistaken_before, all_mistaken;
 static PER_THREAD size_t making;
 static void mistake(void) { *(making ? &mistaken[making - 1] : &all_mistaken) = 1; }
 static int make_all, remake, remake_language[LOCALES], listed_changed, state_changed;
+static int is_dev; // `plumelet dev`
 // In dev: what changed since the last build, when the system told it all. The
 // others are as they were, and are not looked at.
 static Names told;
@@ -1237,9 +1238,9 @@ static void shared_program(void) { // another one may make other pages
 
 #include "extras.h"
 #include "checks.h"
-#include "pictures.h"
-
 static void drop_state(void) { rename(STATE, UNFINISHED); }
+
+#include "pictures.h"
 
 // Without reading it into memory, when the system can: videos are large
 static void copy_file(const char *source, const char *copy) {
@@ -1569,6 +1570,6 @@ int main(int argc, char **argv) {
   if (folder && chdir(folder)) fail("%s: %s", folder, strerror(errno));
   if (command == BUILD) return build();
   if (command == PREVIEW && access("dist", F_OK)) fail("there is no dist here: `plumelet` makes it");
-  is_preview = command == PREVIEW;
+  is_preview = command == PREVIEW, is_dev = command == DEV;
   return serve(port);
 }
