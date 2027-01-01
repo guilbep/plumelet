@@ -1,5 +1,5 @@
 // dev.h: `plumelet dev`: builds, serves dist/ on this machine alone, builds again
-// at each change, and has the open pages reload. Included by plumelet.c.
+// at each change, and has the open pages follow. Included by plumelet.c.
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -12,21 +12,52 @@
 
 #define CONNECTIONS 128
 
-// At the end of each page that is served
-static const char RELOAD[] =
-  "<script>(() => {\n"
-  "  let lost;\n"
+// At the end of each page that is served, after `let site_version = "…";`.
+//
+// After a build the page gets its new self, and compares. When only stylesheets
+// are others, they take the place of the old ones: what was typed, opened or
+// scrolled to stays. When nothing is, nothing happens.
+static const char LIVE[] =
+  "  const text = async () => {\n"
+  "    const answer = await fetch(location.href);\n"
+  "    return answer.text();\n"
+  "  };\n"
+  "  const versionOf = (page) => /site_version = \"(\\w+)\"/.exec(page)?.[1];\n"
+  "  const plain = (page) => page.replace(/site_version = \"\\w+\"/, '').replace(/(\\/assets\\/styles\\/[^\"' )>]*)\\.[0-9a-f]{8}\\.css/g, '$1');\n"
+  "  const styles = (root) => [...root.querySelectorAll('link[rel=stylesheet]')];\n"
+  "  let page = text(), lost;\n"
+  "  const update = async () => {\n"
+  "    const [old, now] = [await page, await text()];\n"
+  "    if (versionOf(old) !== site_version || plain(old) !== plain(now)) return location.reload();\n"
+  "    page = now;\n"
+  "    site_version = versionOf(now);\n"
+  "    document.getElementById('site-error')?.remove();\n"
+  "    const next = styles(new DOMParser().parseFromString(now, 'text/html'));\n"
+  "    styles(document).filter((link) => !link.leaves).forEach((link, i) => {\n"
+  "      const href = next[i]?.getAttribute('href');\n"
+  "      if (!href || href === link.getAttribute('href')) return;\n"
+  "      const other = link.cloneNode();\n"
+  "      other.href = href;\n"
+  "      link.leaves = true;\n"
+  "      other.onload = other.onerror = () => link.remove();\n" // not before: the page would be bare for a moment
+  "      link.after(other);\n"
+  "    });\n"
+  "  };\n"
   "  const events = new EventSource('/.plumelet/events');\n"
   "  events.onopen = () => lost && location.reload();\n"
   "  events.onerror = () => { lost = true; };\n"
+  "  let last = Promise.resolve();\n" // one at a time
   "  events.onmessage = ({ data }) => {\n"
   "    if (data === 'reload') return location.reload();\n"
+  "    if (data === 'changed') return last = last.then(update).catch(() => location.reload());\n"
   "    const box = document.getElementById('site-error') ?? document.body.appendChild(document.createElement('pre'));\n"
   "    box.id = 'site-error';\n"
   "    box.style = 'position:fixed;inset:auto 0 0;margin:0;padding:1rem;background:#b00020;color:#fff;white-space:pre-wrap;z-index:99999';\n"
   "    box.textContent = data;\n"
   "  };\n"
   "})();</script>";
+
+static int is_preview; // `plumelet preview`: dist/ as it is, and no more
 
 typedef struct { int fd, listens; size_t n; char request[8192]; } Connection;
 static Connection connections[CONNECTIONS];
@@ -95,7 +126,7 @@ static void answer(Connection *c) { // c->request is complete
     add(&body, S("This server is for this machine alone.\n"));
   } else if (!is_head && !same(method, S("GET"))) {
     status = "405 Method Not Allowed";
-  } else if (same(path, S("/.plumelet/events"))) {
+  } else if (same(path, S("/.plumelet/events")) && !is_preview) {
     send_all(c->fd, S("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n"));
     c->listens = 1;
     if (build_error.n) send_event(c->fd, build_error);
@@ -110,7 +141,11 @@ static void answer(Connection *c) { // c->request is complete
       if (memmem(path.p, path.n, "..", 2) || !modified(file.p)) file = S("x.html"), add(&body, S("<p>There is no such page.</p>"));
     }
     if (!body.n) read_into(&body, file.p, 0);
-    if (ends(file, S(".html"))) add(&body, S(RELOAD));
+    if (ends(file, S(".html")) && !is_preview) {
+      Str script = text("<script>(() => {\n  let site_version = \"%016llx\";\n%s", (unsigned long long)hash(as_str(body)), LIVE);
+      add(&body, script);
+      free((char *)script.p);
+    }
   }
   Str head = text("HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", status,
                   type_of(file), body.n);
@@ -124,6 +159,18 @@ static void answer(Connection *c) { // c->request is complete
 }
 
 static int build(void);
+
+// The files of public/ have no hash in their name: a page does not show that
+// they changed
+static uint64_t dates_in(const char *folder) {
+  uint64_t all = 0;
+  List list = sorted_files(folder, 1);
+  for (size_t i = 0; i < list.count; i++) {
+    all = (all ^ hash(list.items[i])) * 1099511628211u + (uint64_t)modified(GLUE(str(folder), S("/"), list.items[i]).p);
+  }
+  free(list.items);
+  return all;
+}
 
 // In a process of its own, which may fail, and frees its memory by ending
 static void build_apart(void) {
@@ -153,8 +200,12 @@ static void build_apart(void) {
   build_error = (Str){0};
   if (status) build_error = errors.n ? as_str(errors) : text("The build failed: see the terminal.");
   else free(errors.p);
+  static uint64_t public_files;
+  uint64_t before = public_files;
+  public_files = dates_in("public");
+  Str event = status ? build_error : before == public_files ? S("changed") : S("reload");
   for (int i = 0; i < CONNECTIONS; i++) {
-    if (connections[i].fd >= 0 && connections[i].listens) send_event(connections[i].fd, status ? build_error : S("reload"));
+    if (connections[i].fd >= 0 && connections[i].listens) send_event(connections[i].fd, event);
   }
 }
 
@@ -204,15 +255,7 @@ static const int watcher = -1;
 #define PAUSE 250
 static uint64_t look(void) {
   uint64_t all = (uint64_t)modified("routes.config.json") * 31 + (uint64_t)modified("site.json");
-  static const char *FOLDERS[] = {"src", "public"};
-  for (int f = 0; f < 2; f++) {
-    List list = sorted_files(FOLDERS[f], 1);
-    for (size_t i = 0; i < list.count; i++) {
-      all = (all ^ hash(list.items[i])) * 1099511628211u + (uint64_t)modified(GLUE(str(FOLDERS[f]), S("/"), list.items[i]).p);
-    }
-    free(list.items);
-  }
-  return all;
+  return all * 31 * 31 + dates_in("src") * 31 + dates_in("public");
 }
 static void watch_all(void) {}
 static int changed(void) {
@@ -224,25 +267,29 @@ static int changed(void) {
 }
 #endif
 
-static int serve(int port) {
+static int serve(int port) { // -1: the first free one from 5173, or 4173
   signal(SIGPIPE, SIG_IGN);
   int server = socket(AF_INET, SOCK_STREAM, 0), yes = 1;
-  struct sockaddr_in address = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
   socklen_t size = sizeof(address);
   setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-  if (bind(server, (void *)&address, size) || listen(server, 64)) fail("port %d: %s", port, strerror(errno));
+  int first = port >= 0 ? port : is_preview ? 4173 : 5173, last = port >= 0 ? port : first + 20, taken = -1;
+  for (int p = first; p <= last && taken; p++) address.sin_port = htons(port = p), taken = bind(server, (void *)&address, size);
+  if (taken || listen(server, 64)) fail("port %d: %s", port, strerror(errno));
   getsockname(server, (void *)&address, &size);
   for (int i = 0; i < CONNECTIONS; i++) connections[i].fd = -1;
-  watch_all();
-  changed();
-  build_apart();
+  if (!is_preview) {
+    watch_all();
+    changed();
+    build_apart();
+  }
   printf("http://localhost:%d\n", ntohs(address.sin_port));
   fflush(stdout);
   for (;;) {
-    struct pollfd polls[CONNECTIONS + 2] = {{server, POLLIN, 0}, {watcher, POLLIN, 0}};
+    struct pollfd polls[CONNECTIONS + 2] = {{server, POLLIN, 0}, {is_preview ? -1 : watcher, POLLIN, 0}};
     for (int i = 0; i < CONNECTIONS; i++) polls[i + 2] = (struct pollfd){connections[i].fd, POLLIN, 0};
-    int ready = poll(polls, CONNECTIONS + 2, PAUSE);
-    if ((ready == 0 || polls[1].revents) && changed()) {
+    int ready = poll(polls, CONNECTIONS + 2, is_preview ? -1 : PAUSE);
+    if (!is_preview && (ready == 0 || polls[1].revents) && changed()) {
       // Editors write in several steps: until it is quiet for a moment
       do usleep(5000); while (changed());
       watch_all();

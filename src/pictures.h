@@ -1,0 +1,222 @@
+// pictures.h: src/assets/images. Each gets its hash in its name; photos also get
+// smaller, and a WebP version. That is slow, so it is done once: .plumelet/cache
+// keeps the results, and .plumelet/images what each file was. One that did not
+// change since is not even read. Included by plumelet.c.
+#include "images.h"
+
+#define PICTURES ".plumelet/images"
+#define CACHE ".plumelet/cache"
+
+typedef struct {
+  Str name, file;        // in src/assets/images; and without its folders
+  long long size, time;
+  Str path, webp;        // where they are on the site; no `webp`: there is none
+  int shrinks, has_webp; // whether to try
+  int made;              // 1: now, 2: it was broken
+  size_t before, after;
+} Picture;
+
+static Picture *pictures;
+static size_t picture_count, next_picture;
+static int many;
+static pthread_mutex_t picture_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static Str extension_of(Str file) {
+  const char *dot = memrchr(file.p, '.', file.n);
+  return dot ? from(file, dot - file.p) : S("");
+}
+static int is_photo(Str file) {
+  Str e = extension_of(file);
+  return (e.n == 4 && (!strncasecmp(e.p, ".png", 4) || !strncasecmp(e.p, ".jpg", 4))) || (e.n == 5 && !strncasecmp(e.p, ".jpeg", 5));
+}
+
+// Whole or not at all: a build that is stopped leaves no half of a file
+static void keep(Str path, Str content) {
+  static int count;
+  Str unfinished = text("%.*s.%d.new", ARG(path), NEXT(count));
+  write_file(unfinished.p, content);
+  if (rename(unfinished.p, path.p)) fail("%s: %s", path.p, strerror(errno));
+}
+
+static void make_picture(Picture *p) {
+  Buf original = {0}, small = {0}, webp = {0};
+  const char *source = text("src/assets/images/%.*s", ARG(p->name)).p;
+  if (!read_into(&original, source, 0)) fail("%s is gone", source);
+  Str hash = short_hash(as_str(original)), extension = extension_of(p->file);
+  Str base = {p->file.p, p->file.n - extension.n};
+  p->path = text("/assets/images/%.*s.%.*s%.*s", ARG(base), ARG(hash), ARG(extension));
+  p->webp = S("");
+  Str result = as_str(original);
+#ifndef NO_IMAGES
+  if (p->shrinks) {
+    Str cached = text(CACHE "/%.*s-%zu-" IMAGES_VERSION, ARG(hash), original.n), cached_webp = text("%.*s.webp", ARG(cached));
+    // The WebP comes last: with it, both are there. An empty one stands for "no use".
+    if (!read_into(&webp, cached_webp.p, 0) || !read_into(&small, cached.p, 0)) {
+      static int told;
+      if (many && !SET_ONCE(told)) puts("making images smaller: this is only slow the first time"), fflush(stdout);
+      Bytes made[2];
+      p->made = image_shrink((const uint8_t *)original.p, original.n, &made[0], &made[1]) ? 1 : 2;
+      small = (Buf){(char *)made[0].p, made[0].n, 0}, webp = (Buf){(char *)made[1].p, made[1].n, 0};
+      if (p->made == 1) keep(cached, as_str(small)), keep(cached_webp, as_str(webp));
+    }
+    if (small.n) result = as_str(small);
+    if (webp.n && p->has_webp) p->webp = text("/assets/images/%.*s.%.*s.webp", ARG(base), ARG(hash));
+    p->before = original.n, p->after = webp.n ? webp.n : result.n;
+  }
+#endif
+  write_file(text("dist%.*s", ARG(p->path)).p, result);
+  if (p->webp.n) write_file(text("dist%.*s", ARG(p->webp)).p, as_str(webp));
+  free(original.p), free(small.p), free(webp.p);
+}
+
+static void *make_pictures(void *unused) {
+  (void)unused;
+  for (;;) {
+    pthread_mutex_lock(&picture_lock);
+    while (next_picture < picture_count && pictures[next_picture].path.n) next_picture++;
+    Picture *p = next_picture < picture_count ? &pictures[next_picture++] : NULL;
+    pthread_mutex_unlock(&picture_lock);
+    if (!p) return NULL;
+    make_picture(p);
+  }
+}
+
+// The last of a name wins. `places` has where each is, by hash.
+static void add_asset(Str name, Str path, uint32_t *places, size_t room) {
+  size_t at = hash(name) % room;
+  for (; places[at]; at = (at + 1) % room) {
+    if (same(asset_names.items[places[at] - 1], name)) { asset_paths.items[places[at] - 1] = path; return; }
+  }
+  places[at] = asset_names.count + 1;
+  push(&asset_names, name), push(&asset_texts, (Str){NULL, 0}), push(&asset_paths, path);
+}
+
+static void forget_others(Str old) {
+  List now = {0};
+  for (size_t i = 0; i < picture_count; i++) {
+    push(&now, pictures[i].path);
+    if (pictures[i].webp.n) push(&now, pictures[i].webp);
+  }
+  if (now.count) qsort(now.items, now.count, sizeof(Str), by_text);
+  while (old.n) {
+    Str line = next_line(&old);
+    for (int i = 0; i < 4 && line.n; i++) {
+      const char *tab = memchr(line.p, '\t', line.n);
+      Str part = {line.p, tab ? (size_t)(tab - line.p) : line.n};
+      line = from(line, part.n + (tab != NULL));
+      // Only what is inside, whatever the file says
+      if (i < 2 || !starts(part, S("/assets/images/")) || memmem(part.p, part.n, "..", 2)) continue;
+      if (!now.count || !bsearch(&part, now.items, now.count, sizeof(Str), by_text)) unlink(text("dist%.*s", ARG(part)).p);
+    }
+  }
+}
+
+// What no picture uses any more goes after a month: another branch may need it
+static void tidy_cache(void) {
+  List list = files_in(CACHE), used = {0};
+  for (size_t i = 0; i < picture_count; i++) {
+    Picture *p = &pictures[i];
+    Str base = {p->path.p, p->path.n - extension_of(p->path).n};
+    push(&used, text("%.*s-%lld-" IMAGES_VERSION, 8, base.p + base.n - 8, p->size));
+  }
+  if (used.count) qsort(used.items, used.count, sizeof(Str), by_text);
+  for (size_t i = 0; i < list.count; i++) {
+    Str name = list.items[i], key = ends(name, S(".webp")) ? (Str){name.p, name.n - 5} : name;
+    if (used.count && bsearch(&key, used.items, used.count, sizeof(Str), by_text)) continue;
+    const char *path = text(CACHE "/%.*s", ARG(name)).p;
+    if (modified(path) < (time(NULL) - 30 * 86400LL) * 1000000000LL) unlink(path);
+  }
+}
+
+static void make_images(int threads) {
+  int shrink = wanted("images", 1);
+#ifdef NO_IMAGES
+  shrink = 0;
+#endif
+  struct timespec start, stop;
+  clock_gettime(CLOCK_MONOTONIC, &start);
+  List list = files_in("src/assets/images");
+  Buf old = {0};
+  read_into(&old, PICTURES, 0);
+  Str first = text("version " IMAGES_VERSION " %s\n", shrink ? "small" : "as they are"), known = S("");
+  if (starts(as_str(old), first)) known = from(as_str(old), first.n);
+  pictures = alloc((list.count + 1) * sizeof(Picture));
+  size_t to_make = 0, slow = 0;
+  for (size_t i = 0; i < list.count; i++) {
+    Str name = list.items[i];
+    const char *slash = memrchr(name.p, '/', name.n);
+    Picture *p = &pictures[picture_count];
+    *p = (Picture){.name = name, .file = slash ? from(name, slash + 1 - name.p) : name};
+    if (!extension_of(p->file).n) continue;
+    struct stat s;
+    if (stat(text("src/assets/images/%.*s", ARG(name)).p, &s)) continue;
+    p->size = s.st_size, p->time = s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec;
+    p->shrinks = shrink && is_photo(p->file);
+    p->has_webp = p->shrinks;
+    picture_count++;
+  }
+  // A .webp made by hand is used instead
+  List own_webp = {0};
+  for (size_t i = 0; i < picture_count; i++) if (ends(pictures[i].file, S(".webp"))) push(&own_webp, pictures[i].file);
+  if (own_webp.count) qsort(own_webp.items, own_webp.count, sizeof(Str), by_text);
+  for (size_t i = 0; i < picture_count; i++) {
+    Picture *p = &pictures[i];
+    Str extension = extension_of(p->file), own = text("%.*s.webp", (int)(p->file.n - extension.n), p->file.p);
+    if (own_webp.count && bsearch(&own, own_webp.items, own_webp.count, sizeof(Str), by_text)) p->has_webp = 0;
+    // Both lists are in order of name. A line: name, size and time, path, WebP.
+    Str was = S(""), line = S("");
+    while (known.n) {
+      Str rest = known;
+      line = next_line(&rest);
+      const char *tab = memchr(line.p, '\t', line.n);
+      was = (Str){line.p, tab ? (size_t)(tab - line.p) : line.n};
+      if (compare(was, p->name) >= 0) break;
+      known = rest;
+    }
+    Str state = text("\t%lld %lld%s\t", p->size, p->time, p->has_webp ? "" : " one");
+    if (known.n && same(was, p->name) && starts(from(line, was.n), state)) {
+      line = from(line, was.n + state.n);
+      const char *tab = memchr(line.p, '\t', line.n);
+      if (tab) {
+        Str path = {line.p, tab - line.p}, webp = from(line, tab + 1 - line.p);
+        if (modified(text("dist%.*s", ARG(path)).p) && (!webp.n || modified(text("dist%.*s", ARG(webp)).p))) p->path = path, p->webp = webp;
+      }
+    }
+    if (!p->path.n) to_make++, slow += p->shrinks;
+  }
+  many = slow > 20;
+
+  pthread_t ids[THREADS];
+  pthread_attr_t attributes;
+  pthread_attr_init(&attributes);
+  pthread_attr_setstacksize(&attributes, 8 << 20);
+  if ((size_t)threads > slow) threads = slow ? slow : 1;
+  for (int i = 1; i < threads; i++) if (pthread_create(&ids[i], &attributes, make_pictures, NULL)) fail("cannot start a thread");
+  if (to_make) make_pictures(NULL);
+  for (int i = 1; i < threads; i++) pthread_join(ids[i], NULL);
+
+  Buf now = {0};
+  add(&now, first);
+  size_t room = picture_count * 4 + 1;
+  uint32_t *places = alloc(room * sizeof(*places));
+  size_t made = 0, before = 0, after = 0;
+  for (size_t i = 0; i < picture_count; i++) {
+    Picture *p = &pictures[i];
+    Str base = {p->file.p, p->file.n - extension_of(p->file).n};
+    add_asset(GLUE(S("/assets/images/"), p->file), p->path, places, room);
+    if (p->webp.n) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), p->webp, places, room);
+    if (p->made == 2) printf("src/assets/images/%.*s: is no good image, and is copied as it is\n", ARG(p->name));
+    if (p->made == 1) made++, before += p->before, after += p->after;
+    add(&now, text("%.*s\t%lld %lld%s\t%.*s\t%.*s\n", ARG(p->name), p->size, p->time, p->has_webp ? "" : " one", ARG(p->path), ARG(p->webp)));
+  }
+  if (!same(as_str(now), as_str(old))) {
+    forget_others(as_str(old));
+    tidy_cache();
+    write_file(PICTURES, as_str(now));
+  }
+  clock_gettime(CLOCK_MONOTONIC, &stop);
+  if (made) {
+    printf("%zu image%s made smaller, %.0f KB to %.0f KB, in %.0f ms\n", made, made > 1 ? "s" : "", before / 1e3, after / 1e3,
+           (stop.tv_sec - start.tv_sec) * 1e3 + (stop.tv_nsec - start.tv_nsec) / 1e6);
+  }
+}

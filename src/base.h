@@ -40,9 +40,11 @@ static void fail(const char *format, ...) {
 #define PER_THREAD
 static int set_once(int *flag) { return (*flag)++; }
 #define SET_ONCE(flag) set_once(&(flag))
+#define NEXT(count) (count)++
 #else
 #define PER_THREAD __thread
 #define SET_ONCE(flag) __atomic_exchange_n(&(flag), 1, __ATOMIC_RELAXED) // what it was
+#define NEXT(count) __atomic_fetch_add(&(count), 1, __ATOMIC_RELAXED)
 #endif
 
 // Zeroed memory. Small pieces come from one block: there are many.
