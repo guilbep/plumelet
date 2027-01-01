@@ -378,7 +378,7 @@ static int root_of(int n) { // rounded up
   return root;
 }
 static void measure(Diagram *d, Box *node) {
-  int w = node->text_width, h = node->line_count * LINE, width = w + 32 * PX, height = h + 20 * PX;
+  int w = node->text_width, h = node->line_count * LINE, width = w + 24 * PX, height = h + 20 * PX;
   if (node->kind == LABEL) width = w + 8 * PX, height = h + 4 * PX;
   else if (node->shape == DIAMOND) height = 2 * h + 20 * PX, width = (int)((int64_t)w * height / (height - h)) + 24 * PX;
   else if (node->shape == CIRCLE) width = height = (root_of((w / PX) * (w / PX) + (h / PX) * (h / PX)) + 16) * PX;
@@ -911,10 +911,10 @@ static int draw_diagram(Buf *out, Str code) {
       at = to;
     }
   }
-  int along = margin;
+  int along = margin, is_down = d->direction == 'D' || d->direction == 'U';
   for (int l = 0; l < d->layers; l++) {
     if (l) {
-      int gap = has_node[l] && has_node[l - 1] ? 40 * PX : 28 * PX, more = slant[l] / 4;
+      int gap = has_node[l] && has_node[l - 1] ? (is_down ? 40 : 28) * PX : (is_down ? 28 : 18) * PX, more = slant[l] / 4;
       if (more > 90 * PX) more = 90 * PX;
       along += more > gap ? more : gap;
     }
@@ -925,7 +925,7 @@ static int draw_diagram(Buf *out, Str code) {
     node->at += margin - left;
     node->start = bands[node->layer].from + (bands[node->layer].size - node->along) / 2;
   }
-  int is_down = d->direction == 'D' || d->direction == 'U', across = right - left + 2 * margin;
+  int across = right - left + 2 * margin;
   along += margin;
 #define WHOLE(n) (((n) + PX - 1) / PX * PX)
   Pen pen = {d, out, WHOLE(is_down ? across : along), WHOLE(is_down ? along : across)};
