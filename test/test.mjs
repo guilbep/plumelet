@@ -190,6 +190,13 @@ test("a stylesheet may import one from elsewhere", () => {
   assert.match(page("en/about.html"), /2px/);
 });
 
+test("a list stays one list after two empty lines, wherever it is in the page", () => {
+  // md4c took the place of a line in the page for a kind of block
+  const { dir, page } = site({ "src/pages/about.md": "  - one\n\n\n    two <i>c</i>\n" });
+  assert.equal(build(dir).status, 0);
+  assert.match(page("en/about.html"), /<ul> <li><p>one<\/p> <p>two <i>c<\/i><\/p> <\/li> <\/ul>/);
+});
+
 test("line ends of Windows", () => {
   const text =
     "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";

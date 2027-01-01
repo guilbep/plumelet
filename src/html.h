@@ -111,6 +111,73 @@ static size_t minify_html(Str html, char *out) {
   return n;
 }
 
+enum { UNKNOWN = -1, IN_TEXT = 0, IN_TAG, AFTER_EQUALS, IN_QUOTES, IN_APOSTROPHES, IN_VERBATIM };
+static int place_at_end(Str html) { // reads tags as minify_html() does
+  const char *p = html.p, *end = p + html.n;
+  while (p < end) {
+    const char *start = p = memchr(p, '<', end - p);
+    if (!p) return IN_TEXT;
+    if (++p == end) return UNKNOWN;
+    int closes = *p == '/';
+    if (p + closes == end) return UNKNOWN;
+    if (letter(p[closes])) {
+      const char *name = p + closes, *q = name + 1;
+      while (q < end && *q != '>' && *q != '/' && !blank(*q)) q++;
+      if (q == end) return UNKNOWN;
+      int after_equals = 0;
+      for (p = q; p < end && *p != '>'; p++) {
+        if (after_equals && (*p == '"' || *p == '\'')) {
+          char quote = *p;
+          if (!(p = memchr(p + 1, quote, end - p - 1))) return quote == '"' ? IN_QUOTES : IN_APOSTROPHES;
+          after_equals = 0;
+        } else if (*p == '=') {
+          after_equals = 1;
+        } else if (!html_space(*p)) {
+          after_equals = 0;
+        }
+      }
+      if (p == end) return after_equals ? AFTER_EQUALS : IN_TAG;
+      p++;
+      if (closes) continue;
+      size_t size = q - name;
+      for (int v = 0; VERBATIM[v]; v++) {
+        if (strlen(VERBATIM[v]) != size || strncasecmp(VERBATIM[v], name, size)) continue;
+        for (;; p++) {
+          const char *close = memmem(p, end - p, "</", 2);
+          if (!close) return p < end && end[-1] == '<' ? UNKNOWN : IN_VERBATIM + v;
+          p = close;
+          if (p + size + 3 > end) return UNKNOWN;
+          if (!strncasecmp(p + 2, VERBATIM[v], size) && (strchr("/>", p[size + 2]) || blank(p[size + 2]))) break;
+        }
+        break;
+      }
+      continue;
+    }
+    if (end - start >= 4 && !memcmp(start, "<!--", 4)) { // only the usual ones
+      const char *close = memmem(start + 4, end - start - 4, "--", 2);
+      if (!close || close == start + 4 || start[4] == '-' || start[4] == '>' || close + 2 >= end || close[2] != '>') return UNKNOWN;
+      p = close + 3;
+    } else if (*p == '!' || *p == '?' || *p == '/') {
+      if (!(p = memchr(p, '>', end - p))) return UNKNOWN;
+      p++;
+    }
+  }
+  return IN_TEXT;
+}
+
+static int has_space(Str s) {
+  for (size_t i = 0; i < s.n; i++) if (blank(s.p[i])) return 1;
+  return 0;
+}
+
+// The next `href="` or `src="`: where the link starts, or NULL
+static const char *next_link(Str s, int *is_href) {
+  const char *href = s.n ? memmem(s.p, s.n, "href=\"", 6) : NULL;
+  const char *src = s.n ? memmem(s.p, href ? (size_t)(href - s.p) : s.n, "src=\"", 5) : NULL;
+  *is_href = !src;
+  return src ? src + 5 : href ? href + 6 : NULL;
+}
+
 static Str minify_css(Str css) {
   Buf b = {0};
   int space = 0, verbatim = 0; // whether the last byte is part of a string

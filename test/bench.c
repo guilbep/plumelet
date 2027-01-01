@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
     }
     printf("%-24s %7.2f ms  %5.0f MB/s", level < 0 ? "md4c and minifying" : text("fast, %s", NAMES[level]).p, least,
            bytes / 1e3 / least);
-    if (level >= 0) printf("  (%d of %d files by the fast converter)", fast, count);
+    if (level >= 0) printf("  (%d of %d files not wholly by md4c)", fast, count);
     putchar('\n');
   }
 }

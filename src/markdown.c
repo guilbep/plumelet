@@ -1,10 +1,12 @@
 // markdown.c: Markdown to HTML, the same as the plugin makes.
 //
 // Two converters. The fast one knows the plain use of the usual syntax, and
-// gives up on anything that it is not sure of. md4c then does the page: it knows
-// all of CommonMark, and takes about ten times longer. fuzz.c compares them.
+// gives up on a block that it is not sure of. md4c then does that one, or the page
+// when it is not clear where it ends: it knows all of CommonMark, and takes about
+// ten times longer. fuzz.c compares them.
 #define _GNU_SOURCE
 #include "markdown.h"
+#include "html.h"
 #include "letters.h"
 #include "../vendor/md4c/md4c-html.h"
 #include <stdint.h>
@@ -35,6 +37,8 @@ struct Markdown {
   char *out;
   MdLink *links; size_t links_count, links_room;
   const char *text, *end;
+  char *part; size_t part_room; // of md4c, in a page of the fast one
+  int parts;
   int defines; // whether there are `[name]: address`: 0: not looked yet, 1: no, 2: yes
 };
 
@@ -247,6 +251,15 @@ static char *put_link(const char *p, const char *end, char *o) {
   return o + (end - p);
 }
 
+static void add_link(Markdown *m, const char *at, size_t size, int is_href) {
+  m->links = grow(m->links, &m->links_room, m->links_count + 1, sizeof(MdLink));
+  m->links[m->links_count++] = (MdLink){at - m->out, size, is_href};
+}
+static int has_defines(Markdown *m) {
+  if (!m->defines) m->defines = 1 + (memmem(m->text, m->end - m->text, "]:", 2) != NULL);
+  return m->defines == 2;
+}
+
 // ---- The fast converter
 //
 // It writes HTML that is minified, and keeps where the links are.
@@ -322,9 +335,53 @@ static int is_letter_after(const char *p) {
 }
 static const unsigned char LINK[256] = {
   ['0' ... '9'] = 1, ['A' ... 'Z'] = 1, ['a' ... 'z'] = 1, ['/'] = 1, [':'] = 1, ['.'] = 1, ['-'] = 1, ['_'] = 1,
-  ['?'] = 1, ['='] = 1, ['#'] = 1, ['%'] = 1, ['+'] = 1, [','] = 1, [';'] = 1,
+  ['?'] = 1, ['='] = 1, ['#'] = 1, ['%'] = 1, ['+'] = 1, [','] = 1, [';'] = 1, ['@'] = 1, ['~'] = 1, ['!'] = 1, ['$'] = 1,
 };
 static int is_link_char(unsigned char c) { return LINK[c]; }
+
+// Not ASCII, and for sure no space: an accent, an emoji, a dash, a quote
+static int is_wide(const char *p) {
+  unsigned char c = p[0], d = p[1];
+  return (c >= 0xC3 && c < 0xE1) || c >= 0xF0 || (c == 0xE2 && (d > 0x81 || (d == 0x80 && (unsigned char)p[2] >= 0x90 && (unsigned char)p[2] < 0xA7)));
+}
+static int is_wide_before(const char *p, const char *start) {
+  const char *q = p;
+  while (q > start && ((unsigned char)*--q & 0xC0) == 0x80);
+  return q < p && is_wide(q);
+}
+
+// The end of `https://…` in a text, as md4c sees it: p is at the `:`. NULL: not sure.
+static const char *address_end(const char *p) {
+  static const struct { char start, between, last; const char *inside, *anywhere; int least; } PARTS[] = {
+    {0, '.', 0, ".-_", "", 2}, {'/', '/', '/', "/._", "+-", 0}, {'?', '&', 0, "&.-+_=", "", 1}, {'#', 0, 0, ".-+_", "", 1},
+  };
+#define ANY(c, set) ((c) && strchr(set, c))
+  p += 3;
+  for (int i = 0; i < 4; i++) {
+    int parts = 0, size = 0;
+    if (PARTS[i].start) {
+      if (*p != PARTS[i].start || (PARTS[i].least && !is_alnum(p[1]))) continue;
+      p++;
+    }
+    for (;; p++) {
+      if (is_alnum(*p) || ANY(*p, PARTS[i].anywhere)) {
+        parts += !parts;
+        size++;
+      } else if (size && *p && *p == PARTS[i].between && (is_alnum(p[1]) || ANY(p[1], PARTS[i].anywhere))) {
+        parts++;
+        size = 0;
+      } else if (ANY(*p, PARTS[i].inside) && is_alnum(p[-1]) && is_alnum(p[1])) {
+        size++;
+      } else {
+        break;
+      }
+    }
+    if (PARTS[i].last && *p == PARTS[i].last) p++;
+    if (parts < PARTS[i].least) return NULL;
+  }
+  return *p == ' ' || *p == '\n' || ANY(*p, ")}].!?,;") ? p : NULL;
+#undef ANY
+}
 
 typedef enum { IN_LINE, IN_QUOTE, IN_CELL, IN_HEADING } Place;
 
@@ -390,7 +447,7 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
         p++;
         break;
       case '@': // no address
-        if (p > start && !strchr(" ([\"", p[-1])) return UNSURE;
+        if (!stop && p > start && !strchr(" ([\"", p[-1])) return UNSURE;
         *o++ = c;
         p++;
         break;
@@ -400,12 +457,53 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
         p++;
         break;
       case ':':
-        if (p[1] == '/' && p[2] == '/') return UNSURE; // an address on its own
+        if (p[1] == '/' && p[2] == '/' && !stop) { // an address on its own
+          const char *from = p;
+          while (from > start && is_alnum(from[-1])) from--;
+          size_t size = p - from;
+          if ((size != 5 || memcmp(from, "https", 5)) && (size != 4 || memcmp(from, "http", 4))) return UNSURE;
+          if (from > start && from[-1] != ' ' && from[-1] != '(') return UNSURE;
+          const char *to = address_end(p);
+          if (!to) return UNSURE;
+          o -= size;
+          PUT("<a href=\"");
+          char *at = o;
+          for (const char *q = from; q < to; q++) o = put_escaped(o, *q);
+          size = o - at;
+          add_link(m, at, size, 1);
+          PUT("\">");
+          memcpy(o, at, size);
+          o += size;
+          PUT("</a>");
+          p = to;
+          break;
+        }
         *o++ = c;
         p++;
         break;
       case '!':
-        if (p[1] == '[') return UNSURE;
+        if (p[1] == '[') { // an image, with a plain description
+          const char *alt = p + 2, *close = alt;
+          for (; *close != ']'; close++) {
+            if (is_alnum(*close) || (*close & 0x80) || (*close && strchr("-.,()/'+=", *close))) continue;
+            if ((*close == '_' || *close == ' ') && is_alnum(close[-1]) && is_alnum(close[1])) continue;
+            return UNSURE;
+          }
+          const char *url = close + 2, *q = url;
+          if (stop || close[1] != '(' || memmem(alt, close - alt, "ww.", 3)) return UNSURE;
+          while (is_link_char(*q)) q++;
+          if (*q != ')' || q == url) return UNSURE;
+          PUT("<img src=\"");
+          add_link(m, o, q - url, 0);
+          memcpy(o, url, q - url);
+          o += q - url;
+          PUT("\" alt=\"");
+          memcpy(o, alt, close - alt);
+          o += close - alt;
+          PUT("\">");
+          p = q + 1;
+          break;
+        }
         *o++ = c;
         p++;
         break;
@@ -451,8 +549,9 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
         char kind = strong ? c + 1 : c;
         const char *next = p + 1 + strong;
         if (*next == '*' || *next == '_' || (p > start && (p[-1] == '*' || p[-1] == '_'))) return UNSURE;
-        int after_text = p > start && (is_letter_before(p) || strchr("`.,;:!?)%\"", p[-1]));
+        int after_text = p > start && (is_letter_before(p) || strchr("`.,;:!?)%\"", p[-1]) || is_wide_before(p, start));
         int before_text = is_letter_after(next) || *next == '`' || *next == '(' || *next == '"';
+        int can_open = before_text || *next == '[' || is_wide(next);
         if (depth && open[depth - 1] == kind) {
           if (!after_text || before_text) return UNSURE;
           // Of the others, only general punctuation such as a dash
@@ -462,7 +561,7 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
           if (strong) PUT("</strong>");
           else PUT("</em>");
         } else {
-          if (!before_text || (p > start && p[-1] != ' ' && p[-1] != '(')) return UNSURE;
+          if (!can_open || (p > start && p[-1] != ' ' && p[-1] != '(')) return UNSURE;
           if (depth == 2 || (depth && open[0] == kind)) return UNSURE;
           open[depth++] = kind;
           if (strong) PUT("<strong>");
@@ -475,10 +574,9 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
         if (stop) return UNSURE;
         const char *close = p + 1;
         while (*close != ']' && *close != '[' && (*close != '\n' || (place == IN_LINE && next_text(close, m->end)))) close++;
-        if (*close != ']' || close == p + 1) return UNSURE;
+        if (*close != ']' || close == p + 1 || memchr(p, '\\', close - p)) return UNSURE;
         if (close[1] != '(') { // no link, unless there is an address for that name
-          if (!m->defines) m->defines = 1 + (memmem(m->text, m->end - m->text, "]:", 2) != NULL);
-          if (m->defines == 2 || close[1] == '[' || close == p + 2) return UNSURE; // `[x]`: a task
+          if (has_defines(m) || close[1] == '[' || close == p + 2) return UNSURE; // `[x]`: a task
           *o++ = c;
           p++;
           break;
@@ -489,15 +587,19 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
         PUT("<a href=\"");
         char *at = o;
         o = put_link(url, q, o);
-        m->links = grow(m->links, &m->links_room, m->links_count + 1, sizeof(MdLink));
-        m->links[m->links_count++] = (MdLink){at - m->out, o - at};
+        add_link(m, at, o - at, 1);
         PUT("\">");
         if (inline_text(m, in, p + 1, close, place, &o) != close) return UNSURE;
         PUT("</a>");
         p = q + 1;
         break;
       }
-      default: // \ and control characters
+      case '\\':
+        if (!p[1] || !strchr("*_.-()#+>[]~`\"'&<!$%", p[1])) return UNSURE;
+        o = put_escaped(o, p[1]);
+        p += 2;
+        break;
+      default: // control characters
         return UNSURE;
     }
   }
@@ -518,6 +620,7 @@ static int is_text_start(const char *p) {
   if (c >= 0x80) return 1;
   if (c == '*' || c == '_') return p[1] != ' ' && p[1] != '\n' && p[1] != '\t';
   if (c == '`') return p[1] != '`';
+  if (c == '!') return p[1] == '[';
   return c == '[' || c == '(' || c == '"' || c == '\'' || c == '.' || c == ',' || c == '/' || c == '$' || c == '%';
 }
 
@@ -557,8 +660,15 @@ static const char *list(Markdown *m, const In *in, const char *p, const char *en
     p += indent;
     if (ordered ? !is_alnum(*p) : *p != c) return UNSURE; // another list
     p += marker;
+    if (*p == '[' && (p[1] == ' ' || (p[1] | 32) == 'x') && p[2] == ']' && p[3] == ' ') {
+      PUT("<li class=\"task-list-item\"><input type=\"checkbox\" class=\"task-list-item-checkbox\" disabled");
+      if (p[1] != ' ') PUT(" checked");
+      *o++ = '>';
+      p += 4;
+    } else {
+      PUT("<li>");
+    }
     if (!is_text_start(p)) return UNSURE;
-    PUT("<li>");
     if (!(p = inline_text(m, in, p, NULL, IN_LINE, &o)) || p[-1] == ' ') return UNSURE;
     p++;
     spaces = 0;
@@ -574,6 +684,307 @@ static const char *list(Markdown *m, const In *in, const char *p, const char *en
   return p;
 }
 
+// What a list can go on with after an empty line
+static int may_be_marker(const char *p) {
+  if (*p == '-' || *p == '*' || *p == '+') return p[1] == ' ' || p[1] == '\t' || p[1] == '\n';
+  int n = 0;
+  while ((unsigned)(p[n] - '0') < 10) n++;
+  return n && (p[n] == '.' || p[n] == ')');
+}
+
+// One block, from its first line. NULL: not sure.
+static const char *block(Markdown *m, const In *in, const char *p, const char *end, char **out) {
+  char *o = *out;
+  char c = *p;
+  if (c == '#') {
+    int level = 1;
+    while (p[level] == '#') level++;
+    p += level;
+    if (level > 6 || p[0] != ' ' || p[1] == ' ' || p[1] == '\n' || p[1] == '#') return UNSURE;
+    p++;
+    PUT("<h");
+    *o++ = '0' + level;
+    PUT(" id=\"");
+    // The id comes first and is made of the content: write that further on
+    size_t link = m->links_count;
+    char *content = o + 2 * (memchr(p, '\n', end - p) - (void *)p) + 64, *tail = content;
+    if (!(p = inline_text(m, in, p, NULL, IN_HEADING, &tail))) return UNSURE;
+    if (p[-1] == ' ' || p[-1] == '#') return UNSURE;
+    o = put_id(m, content, tail, o);
+    PUT("\">");
+    if (o > content) return UNSURE;
+    memmove(o, content, tail - content);
+    for (; link < m->links_count; link++) m->links[link].at -= content - o;
+    o += tail - content;
+    PUT("</h");
+    *o++ = '0' + level;
+    PUT("> ");
+  } else if (c == '-' && p[1] == '-' && p[2] == '-') {
+    while (*p == '-') p++;
+    if (*p != '\n') return UNSURE;
+    PUT("<hr> ");
+  } else if (list_marker(p)) {
+    if (!(p = list(m, in, p, end, 0, &o))) return UNSURE;
+    if (p < end && *p != '\n') return UNSURE;
+    while (p < end && *p == '\n') p++;
+    // The list may go on, with other spacing
+    if (p < end && (*p == ' ' || *p == '\t' || may_be_marker(p))) return UNSURE;
+  } else if (c == '>') {
+    PUT("<blockquote> <p>");
+    for (;;) {
+      if (p[1] != ' ' || !is_text_start(p + 2)) return UNSURE;
+      if (!(p = inline_text(m, in, p + 2, NULL, IN_QUOTE, &o)) || p[-1] == ' ') return UNSURE;
+      p++;
+      if (p >= end || *p != '>') break;
+      *o++ = ' ';
+    }
+    if (p < end && *p != '\n') return UNSURE;
+    PUT("</p> </blockquote> ");
+  } else if (c == '`' && p[1] == '`') {
+    if (p[2] != '`' || p[3] == '`') return UNSURE;
+    p += 3;
+    PUT("<pre><code");
+    if (*p != '\n') {
+      PUT(" class=\"language-");
+      while (is_alnum(*p) || *p == '-' || *p == '+' || *p == '#') *o++ = *p++;
+      if (*p != '\n') return UNSURE;
+      PUT("\"");
+    }
+    *o++ = '>';
+    for (p++;; ) {
+      if (p >= end) return UNSURE;
+      const char *q = p;
+      while (*q == ' ') q++;
+      if (!memcmp(q, "```", 3)) {
+        if (q > p) return UNSURE; // a fence may be indented
+        break;
+      }
+      for (;;) {
+        size_t n = copy(in, p, o);
+        p += n;
+        o += n;
+        char d = *p++;
+        if (!d || d == '\r' || d == '\t') return UNSURE;
+        o = put_escaped(o, d);
+        if (d == '\n') break;
+      }
+    }
+    if (p[3] != '\n') return UNSURE;
+    p += 4;
+    PUT("</code></pre> ");
+  } else if (c == '|') {
+    int columns = 0;
+    PUT("<table> <thead> ");
+    for (int row = 0; p < end && *p == '|'; row++) {
+      int cells = 0;
+      p++;
+      if (row == 1) {
+        while (*p != '\n') {
+          while (*p == ' ') p++;
+          if (*p != '-') return UNSURE;
+          while (*p == '-') p++;
+          while (*p == ' ') p++;
+          if (*p++ != '|') return UNSURE;
+          cells++;
+        }
+        p++;
+        if (cells != columns) return UNSURE;
+        if (*p != '|') return UNSURE;
+        PUT("<tbody> ");
+        continue;
+      }
+      PUT("<tr> ");
+      while (*p != '\n') {
+        while (*p == ' ') p++;
+        if (row) PUT("<td>");
+        else PUT("<th>");
+        if (*p != '|' && (!(p = inline_text(m, in, p, NULL, IN_CELL, &o)) || *p != '|')) return UNSURE;
+        while (o[-1] == ' ') o--;
+        if (row) PUT("</td> ");
+        else PUT("</th> ");
+        p++;
+        cells++;
+      }
+      p++;
+      PUT("</tr> ");
+      if (row == 0) {
+        PUT("</thead> ");
+        columns = cells;
+        if (*p != '|') return UNSURE;
+      } else if (cells != columns) {
+        return UNSURE;
+      }
+    }
+    PUT("</tbody> </table> ");
+    if (p < end && *p != '\n') return UNSURE;
+  } else {
+    PUT("<p>");
+    if (!is_text_start(p)) return UNSURE;
+    if (!(p = inline_text(m, in, p, NULL, IN_LINE, &o)) || p[-1] == ' ') return UNSURE;
+    if (++p < end && *p != '\n') return UNSURE;
+    PUT("</p> ");
+  }
+  *out = o;
+  return p;
+}
+
+// ---- Blocks that the fast one is not sure of: md4c makes only those
+//
+// Such a part ends where a line follows an empty one, starts at the left, and is no
+// list item: then nothing of what came before is open. But for code between fences
+// and some HTML, which can have empty lines: those are passed here.
+
+static const char *line_end(const char *p, const char *end) {
+  const char *q = memchr(p, '\n', end - p);
+  return q ? q : end;
+}
+
+// After the fence that ends the code which starts here, or `end`; NULL: no fence
+static const char *past_fence(const char *p, const char *end) {
+  char c = *p;
+  size_t size = 0;
+  while (p[size] == c) size++;
+  const char *line = line_end(p, end);
+  if ((c != '`' && c != '~') || size < 3 || (c == '`' && memchr(p + size, '`', line - p - size))) return NULL;
+  while (line < end) {
+    p = line + 1, line = line_end(p, end);
+    size_t n = 0;
+    while (n < 4 && *p == ' ') n++, p++;
+    if (n > 3) continue;
+    for (n = 0; p[n] == c;) n++;
+    if (n < size) continue;
+    for (p += n; p < line && (*p == ' ' || *p == '\t');) p++;
+    if (p == line) return line < end ? line + 1 : end;
+  }
+  return end;
+}
+
+// The same for HTML that goes on after empty lines: a comment, <pre>…
+static const char *past_html(const char *p, const char *end) {
+  static const char *const NAMES[] = {"script", "pre", "style", "textarea"};
+  const char *close = NULL, *line = line_end(p, end), *found = NULL;
+  size_t from = 0;
+  if (!memcmp(p, "<!--", 4)) close = "-->", from = 4;
+  else if (!memcmp(p, "<?", 2)) close = "?>", from = 2;
+  else if (!memcmp(p, "<![CDATA[", 9)) close = "]]>", from = 9;
+  else if (!memcmp(p, "<!", 2)) close = ">", from = 2;
+  if (close) {
+    found = memmem(p + from, end - p - from, close, strlen(close));
+  } else {
+    int is_one = 0;
+    for (int i = 0; i < 4; i++) is_one |= !strncasecmp(p + 1, NAMES[i], strlen(NAMES[i]));
+    if (!is_one) return NULL;
+    for (const char *q = p; !found && (q = memmem(q, end - q, "</", 2)); q += 2) {
+      for (int i = 0; i < 4; i++) if (!strncasecmp(q + 2, NAMES[i], strlen(NAMES[i])) && q[2 + strlen(NAMES[i])] == '>') found = q;
+    }
+  }
+  if (!found) return end;
+  line = line_end(found, end);
+  return line < end ? line + 1 : end;
+}
+
+static int has_fence(const char *p, const char *end) {
+  return memmem(p, end - p, "```", 3) || memmem(p, end - p, "~~~", 3);
+}
+
+// How far the text of this line is from the left
+static size_t indent_of(const char **p) {
+  size_t n = 0;
+  for (; **p == ' ' || **p == '\t'; (*p)++) n = **p == '\t' ? (n | 3) + 1 : n + 1;
+  return n;
+}
+
+// The same for code in a list item, where a fence left open is not sure: NULL
+static const char *past_inner_fence(const char *p, const char *end, size_t indent, size_t item) {
+  char c = *p;
+  size_t size = 0;
+  while (p[size] == c) size++;
+  const char *line = line_end(p, end);
+  if (c == '`' && memchr(p + size, '`', line - p - size)) return NULL;
+  while (line < end) {
+    p = line + 1, line = line_end(p, end);
+    size_t n = indent_of(&p), more = 0;
+    if (p >= line) continue;
+    if (n < item) return NULL;
+    while (p[more] == c) more++;
+    if (n == indent && more >= size && p + more == line) return line < end ? line + 1 : end;
+  }
+  return NULL;
+}
+
+static const char *part_end(const char *p, const char *end) { // NULL: not sure
+  size_t item = 0; // where the text of the outermost list item starts
+  int after_empty = 1, in_html = 0;
+  for (const char *start = p; p < end;) {
+    const char *line = line_end(p, end), *text = p;
+    size_t n = indent_of(&text);
+    if (text >= line) { p = line + 1, after_empty = 1, in_html = 0; continue; }
+    int is_marker = may_be_marker(text);
+    if (after_empty && !n && p > start && !is_marker) return p;
+    if (n < item && !is_marker) {
+      if (!after_empty) return NULL; // it may still be in the item
+      item = 0;
+    }
+    if ((is_marker || *text == '>') && has_fence(text, line)) return NULL;
+    if (n >= (item ? item : 4)) { // in the item, or code
+      if (item && *text == '<' && past_html(text, end)) return NULL;
+      if (item && (!memcmp(text, "```", 3) || !memcmp(text, "~~~", 3))) {
+        if (!(p = past_inner_fence(text, end, n, item))) return NULL;
+      } else {
+        p = line + 1;
+      }
+      after_empty = 0;
+      continue;
+    }
+    if (is_marker) {
+      if (!after_empty && !item && p > start) return NULL; // it may be text
+      size_t size = 1, spaces = 0;
+      if ((unsigned)(*text - '0') < 10) while (text[size - 1] != '.' && text[size - 1] != ')') size++;
+      while (text[size + spaces] == ' ') spaces++;
+      const char *inner = text + size + spaces;
+      if (*inner == '\t') return NULL;
+      if (*inner == '<' && past_html(inner, end)) return NULL;
+      if (*inner == '\n' || spaces > 4) spaces = 1;
+      if (spaces) item = n + size + spaces;
+      else if (item) return NULL; // `3.14`
+    } else {
+      const char *past = past_fence(text, end);
+      if (!past && *text == '<') past = past_html(text, end);
+      if (past) {
+        if (in_html || (!after_empty && memchr(start, '|', text - start))) return NULL; // or a row of a table
+        p = past, item = 0, after_empty = 0;
+        continue;
+      }
+      if (*text == '<') in_html = 1;
+    }
+    p = line + 1, after_empty = 0;
+  }
+  return end;
+}
+
+static size_t from_md4c(Markdown *m, const char *text, size_t size, char *out);
+
+// That part, minified, with its links. 0: it leaves something open.
+static int complete_part(Markdown *m, const char *p, const char *stop, char **out) {
+  m->part = grow(m->part, &m->part_room, MD_ROOM(stop - p), 1);
+  Str html = {m->part, from_md4c(m, p, stop - p, m->part)};
+  if (html.n == (size_t)-1 || place_at_end(html) != IN_TEXT) return 0;
+  size_t n = minify_html(html, *out);
+  if (!n) return 1;
+  Str rest = {*out, n};
+  int is_href;
+  for (const char *at; (at = next_link(rest, &is_href));) {
+    rest = from(rest, at - rest.p);
+    const char *close = memchr(rest.p, '"', rest.n);
+    if (!close || has_space((Str){at, close - at})) return 0;
+    add_link(m, at, close - at, is_href);
+    rest = from(rest, close - at);
+  }
+  *out += n;
+  *(*out)++ = ' ';
+  return 1;
+}
+
 size_t md_fast(Markdown *m, const char *text, size_t size, char *out) {
   const char *p = text, *end = text + size;
   char *o = out;
@@ -584,135 +995,18 @@ size_t md_fast(Markdown *m, const char *text, size_t size, char *out) {
   m->links_count = 0;
   m->text = text, m->end = end, m->defines = 0;
   In in = {text, m->bits};
-
+  m->parts = 0;
   while (p < end) {
-    char c = *p;
-    if (c == '\n') {
-      p++;
-    } else if (c == '#') {
-      int level = 1;
-      while (p[level] == '#') level++;
-      p += level;
-      if (level > 6 || p[0] != ' ' || p[1] == ' ' || p[1] == '\n' || p[1] == '#') return NO;
-      p++;
-      PUT("<h");
-      *o++ = '0' + level;
-      PUT(" id=\"");
-      // The id comes first and is made of the content: write that further on
-      size_t link = m->links_count;
-      char *content = o + 2 * (memchr(p, '\n', end - p) - (void *)p) + 64, *tail = content;
-      if (!(p = inline_text(m, &in, p, NULL, IN_HEADING, &tail))) return NO;
-      if (p[-1] == ' ' || p[-1] == '#') return NO;
-      o = put_id(m, content, tail, o);
-      PUT("\">");
-      if (o > content) return NO;
-      memmove(o, content, tail - content);
-      for (; link < m->links_count; link++) m->links[link].at -= content - o;
-      o += tail - content;
-      PUT("</h");
-      *o++ = '0' + level;
-      PUT("> ");
-    } else if (list_marker(p)) {
-      if (!(p = list(m, &in, p, end, 0, &o))) return NO;
-      if (p < end && *p != '\n') return NO;
-      while (p < end && *p == '\n') p++;
-      // The list may go on, with other spacing
-      if (p < end && (*p == ' ' || list_marker(p))) return NO;
-    } else if (c == '>') {
-      PUT("<blockquote> <p>");
-      for (;;) {
-        if (p[1] != ' ' || !is_text_start(p + 2)) return NO;
-        if (!(p = inline_text(m, &in, p + 2, NULL, IN_QUOTE, &o)) || p[-1] == ' ') return NO;
-        p++;
-        if (p >= end || *p != '>') break;
-        *o++ = ' ';
-      }
-      if (p < end && *p != '\n') return NO;
-      PUT("</p> </blockquote> ");
-    } else if (c == '`' && p[1] == '`') {
-      if (p[2] != '`' || p[3] == '`') return NO;
-      p += 3;
-      PUT("<pre><code");
-      if (*p != '\n') {
-        PUT(" class=\"language-");
-        while (is_alnum(*p) || *p == '-' || *p == '+' || *p == '#') *o++ = *p++;
-        if (*p != '\n') return NO;
-        PUT("\"");
-      }
-      *o++ = '>';
-      for (p++;; ) {
-        if (p >= end) return NO;
-        const char *q = p;
-        while (*q == ' ') q++;
-        if (!memcmp(q, "```", 3)) {
-          if (q > p) return NO; // a fence may be indented
-          break;
-        }
-        for (;;) {
-          size_t n = copy(&in, p, o);
-          p += n;
-          o += n;
-          char d = *p++;
-          if (!d || d == '\r' || d == '\t') return NO;
-          o = put_escaped(o, d);
-          if (d == '\n') break;
-        }
-      }
-      if (p[3] != '\n') return NO;
-      p += 4;
-      PUT("</code></pre> ");
-    } else if (c == '|') {
-      int columns = 0;
-      PUT("<table> <thead> ");
-      for (int row = 0; p < end && *p == '|'; row++) {
-        int cells = 0;
-        p++;
-        if (row == 1) {
-          while (*p != '\n') {
-            while (*p == ' ') p++;
-            if (*p != '-') return NO;
-            while (*p == '-') p++;
-            while (*p == ' ') p++;
-            if (*p++ != '|') return NO;
-            cells++;
-          }
-          p++;
-          if (cells != columns) return NO;
-          if (*p != '|') return NO;
-          PUT("<tbody> ");
-          continue;
-        }
-        PUT("<tr> ");
-        while (*p != '\n') {
-          while (*p == ' ') p++;
-          if (row) PUT("<td>");
-          else PUT("<th>");
-          if (*p != '|' && (!(p = inline_text(m, &in, p, NULL, IN_CELL, &o)) || *p != '|')) return NO;
-          while (o[-1] == ' ') o--;
-          if (row) PUT("</td> ");
-          else PUT("</th> ");
-          p++;
-          cells++;
-        }
-        p++;
-        PUT("</tr> ");
-        if (row == 0) {
-          PUT("</thead> ");
-          columns = cells;
-          if (*p != '|') return NO;
-        } else if (cells != columns) {
-          return NO;
-        }
-      }
-      PUT("</tbody> </table> ");
-      if (p < end && *p != '\n') return NO;
-    } else {
-      PUT("<p>");
-      if (!is_text_start(p)) return NO;
-      if (!(p = inline_text(m, &in, p, NULL, IN_LINE, &o)) || p[-1] == ' ') return NO;
-      if (++p < end && *p != '\n') return NO;
-      PUT("</p> ");
+    if (*p == '\n') { p++; continue; }
+    size_t links = m->links_count;
+    const char *next = block(m, &in, p, end, &o);
+    if (!next) {
+      // Addresses for `[name]` can be anywhere, and a \r ends lines too
+      if (!m->parts++ && (has_defines(m) || memchr(text, '\r', size))) return NO;
+      m->links_count = links;
+      if (!(next = part_end(p, end)) || !complete_part(m, p, next, &o)) return NO;
     }
+    p = next;
   }
   return o > out ? o - out - 1 : 0;
 }
@@ -763,7 +1057,9 @@ static void fix_strikethrough(Markdown *m, const char *text, size_t size) {
   m->raw_size = o + rest - m->raw;
 }
 
-size_t md_complete(Markdown *m, const char *text, size_t size, char *out) {
+// What md4c makes of the whole page or a part of it. (size_t)-1: that leaves
+// something open which changes the next part.
+static size_t from_md4c(Markdown *m, const char *text, size_t size, char *out) {
   m->raw_size = 0;
   if (md_html(text, size, collect, m,
               MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS | MD_FLAG_PERMISSIVEAUTOLINKS, 0)) {
@@ -771,8 +1067,7 @@ size_t md_complete(Markdown *m, const char *text, size_t size, char *out) {
   }
   collect("", 0, m);
   memset(m->raw + m->raw_size, 0, 16);
-  fix_strikethrough(m, text, size);
-  clear_ids(m, size);
+  fix_strikethrough(m, m->text, m->end - m->text);
   const char *p = m->raw, *end = p + m->raw_size;
   char *o = out;
   int in_link = 0, link_is_auto = 0, in_cell = 0;
@@ -817,5 +1112,11 @@ size_t md_complete(Markdown *m, const char *text, size_t size, char *out) {
       *o++ = *p++;
     }
   }
-  return o - out;
+  return (in_link || link_is_auto || in_cell) && text + size < m->end ? (size_t)-1 : (size_t)(o - out);
+}
+
+size_t md_complete(Markdown *m, const char *text, size_t size, char *out) {
+  clear_ids(m, size);
+  m->text = text, m->end = text + size;
+  return from_md4c(m, text, size, out);
 }

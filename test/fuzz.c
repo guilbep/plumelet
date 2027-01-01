@@ -20,6 +20,9 @@ static const char *PLAIN[] = {
   "word ", "Some words, and more. ", "a (b) ", "it's 42 % ", "Été — ", "*em* ", "**strong** ", "`code` ", "[link](page.md) ", "[a b](https://example.com/x) ",
   "word\n", "end.\n\n", "end\n\n", "\n\n## Title\n\n", "\n\n- item ", "\n- item ", "\n  - inner ", "\n\n1. one ", "\n2. two ", "\n\n> quote ", "\n> more ",
   "\n\n| a | b |\n| - | - |\n| c | d |\n", "| `x` | **y** |\n", "\n  more of it ", "\ngoes on ", "\n      far in ", "[a\nb](page.md) ", "[a b\n  c *d*](x) ", "[1] ", "[note] ", "[a\nb] ", "**a\nb** ", "*a\n  b* ", "`a\n b` ", "`a <\nb` ", "\n\n```js\ncode < 1\n```\n\n", "x < y ", "a & b ", "\"quoted\" ", "snake_case ", "~5 ",
+  "https://a.bc/d_e/?f=1&g=h#i ", "(http://example.com) ", "https://a.b. ", "![an image](a/b.png) ", "\n\n![](x.jpg)\n\n", "**🦊 a** ", "_“q” b_ ", "**[a](b)** ",
+  "\n- [ ] to do ", "\n- [x] done ", "\n\n---\n\n", "a\\_b ", "\\*c ", "[a@b.c](mailto:a@b.c) ", "[https://a.b/c](https://a.b/c) ",
+  "\n\n<aside>\n\n", "\n\n</aside>\n\n", "\n\n<div>\nx\n</div>\n\n", "\n\n- a\n\n  b\n\n", "\n\n- a\n\n  ```\n  c\n\n  ```\n\n", "&nbsp; ", "<br>",
 };
 #define COUNT (sizeof(PARTS) / sizeof(*PARTS))
 
@@ -41,9 +44,9 @@ static int check(size_t size) {
   memcpy(b, b2, c);
   size_t links, found = 0;
   const MdLink *link = md_links(m, &links);
-  for (const char *p = a; n == c && (p = memmem(p, a + n - p, "href=\"", 6)); found++) {
-    p += 6;
-    if (found == links || a + link[found].at != p || p[link[found].size] != '"') c = 0;
+  int is_href;
+  for (const char *p = a; n == c && (p = next_link((Str){p, a + n - p}, &is_href)); found++) {
+    if (found == links || a + link[found].at != p || p[link[found].size] != '"' || link[found].is_href != is_href) c = 0;
   }
   if (n == c && found == links && !memcmp(a, b, n)) return 1;
   a[n] = b[c] = 0;
