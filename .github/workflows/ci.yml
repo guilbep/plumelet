@@ -37,6 +37,7 @@ jobs:
           build/fuzz 30
           node test/compare.mjs build/fuzz 5000
           node test/fuzz-site.mjs 20
+          node test/highlight.mjs
           node test/fuzz-dev.mjs 20
           node test/minify-js-check.mjs build/minify-check $(find node_modules/vite-ssr-i18n-basic/plugins node_modules/vite/dist -name "*.js" -size -100k)
           node test/minify-check.mjs build/minify-check 50000

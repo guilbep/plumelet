@@ -624,6 +624,105 @@ test("spaces around parts that are left out", () => {
   assert.equal(page("en/about.html"), "<p>a c</p> y <i>en</i> <i>fr</i> <b>e</b> <p>text</p>");
 });
 
+test("code gets colours, and keeps its text", () => {
+  const code = (language, text) => `\`\`\`${language}\n${text}\n\`\`\`\n`;
+  const { dir, page } = site({
+    "site.json": '{"highlight":true}',
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/about.md":
+      code(
+        "js",
+        'const a = "x\\"y"; // it\'s <1>\nlet url = `a\nb` + 12.5 /* if */ x.for https://a',
+      ) +
+      "\n[one](/en/index) \\* x\n\n" +
+      code("bash", "if true; then # no\n  docker-if $# 'a b' && echo \"$X\n2\"\nfi") +
+      "\n[two](/en/index)\n\n" +
+      code("yaml", '- on: true\n  a.b/c: "x: y" # z\n  url: http://x') +
+      code("json", '{"a": "b", "c": [1, null]}') +
+      code("python", 'def f():\n  """ if\n  """\n  return None') +
+      code("html", '<a href="x">if</a><!-- b -->') +
+      code("unknown", "if 1"),
+    "src/pages/fast.md": `[one](/en/index)\n\n${code("js", "return 1")}\n[two](/en/index) and \`if\`\n`,
+  });
+  build(dir);
+  const html = page("en/about.html");
+  for (const part of [
+    '<span class="k">const</span> a = <span class="s">&quot;x\\&quot;y&quot;</span>; <span class="c">// it\'s &lt;1&gt;</span>\n<span class="k">let</span> url = <span class="s">`a\nb`</span> + <span class="n">12.5</span> <span class="c">/* if */</span> x.for https://a',
+    '<span class="k">if</span> true; <span class="k">then</span> <span class="c"># no</span>\n  docker-if $# <span class="s">\'a b\'</span> &amp;&amp; <span class="k">echo</span> <span class="s">&quot;$X\n2&quot;</span>\n<span class="k">fi</span>',
+    '- <span class="k">on</span>: <span class="k">true</span>\n  <span class="k">a.b/c</span>: <span class="s">&quot;x: y&quot;</span> <span class="c"># z</span>\n  <span class="k">url</span>: http://x',
+    '{<span class="k">&quot;a&quot;</span>: <span class="s">&quot;b&quot;</span>, <span class="k">&quot;c&quot;</span>: [<span class="n">1</span>, <span class="k">null</span>]}',
+    '<span class="k">def</span> f():\n  <span class="s">&quot;&quot;&quot; if\n  &quot;&quot;&quot;</span>\n  <span class="k">return</span> <span class="k">None</span>',
+    '&lt;<span class="k">a</span> href=<span class="s">&quot;x&quot;</span>&gt;if&lt;/<span class="k">a</span>&gt;<span class="c">&lt;!-- b --&gt;</span>',
+    '<code class="language-unknown">if 1\n',
+    '<a href="/en/index">one</a>',
+    '<a href="/en/index">two</a>',
+  ])
+    assert.ok(html.replaceAll("&#39;", "'").includes(part), `${part}\n\nis not in\n\n${html}`);
+  assert.equal(
+    page("en/fast.html"),
+    '<p><a href="/en/index">one</a></p> <pre><code class="language-js"><span class="k">return</span> <span class="n">1</span>\n</code></pre> <p><a href="/en/index">two</a> and <code>if</code></p>',
+  );
+});
+
+test("pages can be folders", () => {
+  const { dir, page, edit } = site({
+    ...docs,
+    "site.json": '{"siteUrl":"https://x.y"}',
+    "src/layouts/main.html": "<a href='{{ nav.next.path }}'>{{ page.path }}</a>{{ raw body }}",
+    "src/pages/in/one.md": "[a](two.md#x) [b](../First%20steps) [c](/about) [d](/)",
+  });
+  build(dir);
+  assert.ok(existsSync(join(dir, "dist/in/one.html")));
+  edit({ "site.json": '{"siteUrl":"https://x.y","folders":true}' });
+  assert.doesNotMatch(build(dir).out, /problem/);
+  assert.ok(!existsSync(join(dir, "dist/in/one.html")));
+  assert.equal(
+    page("in/one/index.html"),
+    '<a href=\'/in/two/\'>/in/one/</a><p><a href="/in/two/#x">a</a> <a href="/First%20steps/">b</a> <a href="/about/">c</a> <a href="/">d</a></p>',
+  );
+  assert.ok(
+    existsSync(join(dir, "dist/index.html")) && existsSync(join(dir, "dist/fr/index.html")),
+  );
+  assert.ok(existsSync(join(dir, "dist/First steps/index.html")));
+  assert.match(page("sitemap-en.xml"), /https:\/\/x\.y\/in\/one\//);
+});
+
+test("redirects are pages at the old address", () => {
+  const { dir, page, edit } = site({
+    "site.json":
+      '{"redirects":{"/old":"/en/about#a","/a b/":"https://x.y/?a=1&b","/gone":"/en/nowhere"}}',
+    "src/layouts/main.html": "{{ raw body }}",
+  });
+  assert.match(
+    build(dir).out,
+    /1 problem[^]*\/en\/nowhere does not exist: a redirect in site.json/,
+  );
+  assert.match(page("old.html"), /url=\/en\/about#a"><\/noscript><a href="\/en\/about#a">/);
+  assert.match(page("a b/index.html"), /href="https:\/\/x\.y\/\?a=1&amp;b"/);
+  edit({ "site.json": '{"redirects":{"/old/":"/en/about"}}' });
+  build(dir);
+  assert.ok(
+    !existsSync(join(dir, "dist/old.html")) && existsSync(join(dir, "dist/old/index.html")),
+  );
+  edit({ "site.json": '{"redirects":{"/en/about":"/en/"}}' });
+  const { status, out } = build(dir);
+  assert.equal(status, 1);
+  assert.match(out, /there is a page at \/en\/about/);
+});
+
+test("new --docs makes a documentation site without problems", () => {
+  const dir = join(work, "new-docs");
+  const made = spawnSync(program, ["new", "--docs", dir], { encoding: "utf8" });
+  assert.match(made.stdout, /A documentation site/);
+  const { status, out } = build(dir);
+  assert.equal(status, 0);
+  assert.doesNotMatch(out, /problem/);
+  const html = readFileSync(join(dir, "dist/writing/notes/index.html"), "utf8");
+  assert.match(html, /<strong>Writing<\/strong> <a href="\/writing\/pages\/">/);
+  assert.match(html, /aria-current="page">Notes, code and tables/);
+  assert.match(html, /<span class="k">def<\/span>/);
+});
+
 test("only pages with a link to nothing are made again, until it leads somewhere", () => {
   const { dir, edit } = site({
     "src/layouts/main.html": "{{ raw body }}",

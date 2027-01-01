@@ -104,9 +104,14 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | `layout` | of Markdown pages that name none; `"main"` |
 | `images`, `rewriteLinks`, `sitemaps`, `notFound`, `redirect`, `webManifest` | `false` turns it off |
 | `search` | `true` makes `dist/search-en.json`, for a search in the browser |
+| `highlight` | `true` puts `<span class="k">` around keywords and keys in code, `s` strings, `c` comments, `n` numbers. The colours are yours |
+| `folders` | `true` makes `/about/` and `about/index.html`, which a server without settings finds, instead of `/about` |
+| `redirects` | `{ "/old/": "/new/" }` makes a page at the old address that leads to the new one |
 | `checks` | `"error"`: the program fails when a link or translation is missing |
 
 ## Documentation
+
+`plumelet new --docs <folder>` starts a documentation site with a menu, a search, a table of contents and a dark mode. What it is made of works in any layout:
 
 `routes.config.json` can have sections, two levels deep. In one, a page only needs its `key` and `title`:
 
@@ -135,6 +140,7 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 - Three sites, the starter, the 2,000 pages and a real one of 140, have HTML, sitemaps, manifests and stylesheets that are byte for byte the plugin's.
 - `fuzz` makes random pages, and compares the fast converter with md4c, and the assembly with C. `compare.mjs` compares both with the plugin.
 - `fuzz-site.mjs` builds sites with random mistakes in their templates, settings and pages.
+- `highlight.mjs` takes the colours out of random code again, which has to leave the same text.
 - `fuzz-dev.mjs` changes, moves, links and deletes files at random while `plumelet dev` runs, which then has to have what a new build makes.
 - `minify-check.mjs` does that for HTML and CSS. `minify-js-check.mjs` has Oxc read scripts before and after.
 - `images.mjs` compares images of 28 kinds with what sharp makes, and then tries broken ones.
@@ -145,7 +151,7 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 - **Images** are not made in several sizes. AVIF and GIF are copied as they are.
 - **Scripts** keep their names, so they are some 6% larger than with Oxc; one that the program is not sure about is left alone.
 - **Eta templates.** Existing ones have to be written again, and there is no JavaScript in templates.
-- **Code highlighting**, `marked` and its extensions, `localesMeta`, a 404 page with its own Markdown in all languages.
+- **Code colours** go by words, not by grammar, for some twenty languages. `marked` and its extensions, `localesMeta`, a 404 page with its own Markdown in all languages.
 - **Frontmatter** is `name: value` lines, and simple lists, which become `a, b`. Nested values are an error.
 - **Windows.** Linux and macOS only.
 - **Vite**: no plugins, TypeScript, or packages in scripts.
@@ -158,6 +164,7 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 | `plan.h` | layouts worked out before the pages |
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
 | `pictures.h`, `images.c` | images: which to make, and the JPEG and PNG encoders |
+| `docs.h`, `highlight.h` | notes, navigation, table of contents and search; colours for code |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |
 | `index-*.S`, `nearest-*.S` | the assembly: AVX-512, AVX2, ARM |
 | `html.h`, `base.h` | minifying; strings, files, JSON |

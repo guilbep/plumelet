@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="{{ locale }}" dir="{{ direction }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ title }} – {{ t site.name }}</title>
+    <meta name="description" content="{{ if page.description }}{{ page.description }}{{ else }}{{ t site.description }}{{ end }}">
+    <link rel="canonical" href="{{ full page.path }}">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="{{ asset /assets/styles/site.css }}">
+    <script>try { document.documentElement.dataset.theme = localStorage.theme || "" } catch {}</script>
+    <script src="{{ asset /assets/js/site.js }}" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#content">{{ t nav.skip }}</a>
+    <header>
+      <button class="menu" aria-expanded="false" aria-controls="pages"><svg viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14"/></svg><span>{{ t nav.menu }}</span></button>
+      <a class="name" href="{{ url index }}">{{ t site.name }}</a>
+      <button class="find"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/></svg><span>{{ t search.name }}</span><kbd>/</kbd></button>
+      <button class="theme" aria-label="{{ t nav.theme }}"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path class="half" d="M10 3a7 7 0 0 1 0 14z"/></svg></button>
+    </header>
+    <div class="columns">
+      <nav id="pages" aria-label="{{ t nav.pages }}">
+        {{ each item in menu }}
+          {{ each tab in tabs }}{{ if tab.path == item.path }}{{ if item.section }}<strong>{{ item.section }}</strong>{{ end }}{{ end }}{{ end }}
+          {{ if item.starts }}<small>{{ item.starts }}</small>{{ end }}
+          <a href="{{ item.path }}"{{ if item.key == page.key }} aria-current="page"{{ end }}>{{ item.title }}</a>
+        {{ end }}
+      </nav>
+      <main id="content">
+        <article>
+          {{ raw body }}
+        </article>
+        <nav class="around" aria-label="{{ t nav.around }}">
+          {{ if nav.previous.path }}<a rel="prev" href="{{ nav.previous.path }}"><small>{{ t nav.previous }}</small>{{ nav.previous.title }}</a>{{ end }}
+          {{ if nav.next.path }}<a rel="next" href="{{ nav.next.path }}"><small>{{ t nav.next }}</small>{{ nav.next.title }}</a>{{ end }}
+        </nav>
+      </main>
+      <aside>
+        {{ if toc }}<nav class="toc" aria-label="{{ t nav.contents }}"><strong>{{ t nav.contents }}</strong>{{ raw toc }}</nav>{{ end }}
+      </aside>
+    </div>
+    <dialog aria-label="{{ t search.name }}" data-none="{{ t search.none }}">
+      <form method="dialog">
+        <input type="search" aria-label="{{ t search.name }}" placeholder="{{ t search.name }}" autocomplete="off" spellcheck="false">
+        <button>{{ t search.close }}</button>
+      </form>
+      <div role="status"></div>
+      <ol></ol>
+    </dialog>
+  </body>
+</html>

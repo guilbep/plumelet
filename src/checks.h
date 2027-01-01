@@ -39,6 +39,10 @@ static int report(Worker *workers, int count) {
     Str others = more ? text(" and %d more", more) : S("");
     push(&problems, text("%.*s%.*s does not exist: linked from %.*s%.*s", ARG(link[0]), ARG(written), ARG(link[2]), ARG(others)));
   }
+  for (Json *r = redirects(); r; r = r->next) {
+    Str to = path_in(r->text);
+    if (starts(to, S("/")) && !starts(to, S("//")) && !leads_to_file(to)) push(&problems, text("%.*s does not exist: a redirect in site.json", ARG(to)));
+  }
   if (!problems.count) return 0;
   printf("%zu problem%s found:\n", problems.count, problems.count > 1 ? "s" : "");
   for (size_t i = 0; i < problems.count && i < MOST_SHOWN; i++) printf("   %.*s\n", ARG(problems.items[i]));

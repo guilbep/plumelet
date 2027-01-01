@@ -273,11 +273,26 @@ static void load_pages(Json *config) {
   }
 }
 
+// `"folders": true`: each page is in a folder, `/about/` and about/index.html,
+// which a host serves that knows nothing of `/about`.
+static int makes_folders, highlights;
+static int is_on(Json *site, const char *name) { Json *v = get(site, str(name)); return v && is(v, "true"); }
+static void paths_as_folders(void) {
+  for (size_t i = 0; i < page_count; i++) {
+    for (int l = 0; l < locale_count; l++) {
+      Str *p = &pages[i].path[l];
+      if (p->n && !ends(*p, S("/")) && !ends(*p, S(".html")) && !same(pages[i].key, S("404"))) *p = GLUE(*p, S("/"));
+    }
+  }
+}
+
 static Str output_of(Page *page, int l) {
   Str p = page->path[l];
+  int is_folder = makes_folders && ends(p, S("/"));
   if (starts(p, S("/"))) p = from(p, 1);
   if (ends(p, S("/"))) p.n--;
-  if (!p.n) p = S("index");
+  if (!p.n) p = S("index"), is_folder = 0;
+  if (is_folder) return GLUE(S("dist/"), p, S("/index.html"));
   for (int i = 0; i < locale_count; i++) if (same(p, locales[i])) return GLUE(S("dist/"), p, S("/index.html"));
   return GLUE(S("dist/"), p, ends(p, S(".html")) ? S("") : S(".html"));
 }
@@ -444,6 +459,7 @@ static Node *read_template(Str path) {
   return read_nodes(&in, 0, NULL);
 }
 #include "docs.h"
+#include "highlight.h"
 
 static Node *template(const char *folder, Str name) { // of layouts and partials: read once
   static Names names;
@@ -811,6 +827,9 @@ typedef struct {
   struct Link { size_t at, size; int is_href; } *links;
   size_t count, room;
   Buf plain;      // as the converter wrote it
+  Buf other;      // for highlight()
+  Shift *shifts;
+  size_t shift_count, shift_room;
   int has_plain;
 } Text;
 
@@ -1435,6 +1454,7 @@ static int build(void) { // returns what the program does
   site_url = text_for(get(site, S("siteUrl")), S(""));
   default_layout = text_for(get(site, S("layout")), S(""));
   if (!default_layout.n) default_layout = S("main");
+  makes_folders = is_on(site, "folders"), highlights = is_on(site, "highlight");
   rewrite_links = !is(get(site, S("rewriteLinks")), "false");
   Json *base = get(config, S("basePath"));
   for (Json *b = base ? base->child : NULL; b; b = b->next) {
@@ -1457,8 +1477,10 @@ static int build(void) { // returns what the program does
   shared_folder("src/partials");
   shared_assets();
   load_pages(config);
+  if (makes_folders) paths_as_folders();
   shared_beside_pages();
   index_paths();
+  check_redirects();
   compare_with_last();
   prepare_search();
   copy_public();
@@ -1495,23 +1517,24 @@ static int build(void) { // returns what the program does
 
 #include "../build/starter.h"
 
-static int make_new(const char *folder) {
+static int make_new(const char *folder, int is_docs) {
   DIR *d = opendir(folder);
   for (struct dirent *e; d && (e = readdir(d));) {
     if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && strcmp(e->d_name, ".git")) fail("%s has files already", folder);
   }
   if (d) closedir(d);
-  for (size_t i = 0; i < sizeof(STARTER) / sizeof(*STARTER); i++) {
-    write_file(text("%s/%s", folder, STARTER[i].path).p, (Str){(const char *)STARTER[i].data, STARTER[i].size});
+  for (const StarterFile *f = is_docs ? DOCS : STARTER; f->path; f++) {
+    write_file(text("%s/%s", folder, f->path).p, (Str){(const char *)f->data, f->size});
   }
   write_file(text("%s/.gitignore", folder).p, S("dist\n.plumelet\n"));
-  printf("A site in two languages, in %s. To see it, and what you change in it:\n\n  plumelet dev %s\n", folder, folder);
+  printf("%s, in %s. To see it, and what you change in it:\n\n  plumelet dev %s\n", is_docs ? "A documentation site" : "A site in two languages", folder, folder);
   return 0;
 }
 
 static const char USAGE[] =
   "plumelet " VERSION ": makes a website from Markdown and templates\n\n"
   "  plumelet new <folder>        a small site to start from\n"
+  "  plumelet new --docs <folder> a documentation site, with a menu and a search\n"
   "  plumelet dev [folder]        shows the site, and each change to it\n"
   "  plumelet [folder]            makes the site, in dist/\n"
   "  plumelet preview [folder]    shows dist/ as it will be online\n\n"
@@ -1520,7 +1543,7 @@ static const char USAGE[] =
 
 int main(int argc, char **argv) {
   enum { BUILD, DEV, PREVIEW, NEW } command = BUILD;
-  int port = -1;
+  int port = -1, is_docs = 0;
   const char *folder = NULL;
   for (int i = 1; i < argc; i++) {
     char *arg = argv[i];
@@ -1528,6 +1551,7 @@ int main(int argc, char **argv) {
     else if (i == 1 && !strcmp(arg, "dev")) command = DEV;
     else if (i == 1 && !strcmp(arg, "preview")) command = PREVIEW;
     else if (i == 1 && !strcmp(arg, "new")) command = NEW;
+    else if (command == NEW && !strcmp(arg, "--docs")) is_docs = 1;
     else if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) return fputs(USAGE, stdout), 0;
     else if (!strcmp(arg, "--version")) return puts(VERSION), 0;
     else if (!strcmp(arg, "--port") && i + 1 < argc) {
@@ -1537,7 +1561,7 @@ int main(int argc, char **argv) {
     } else if (*arg == '-' || folder) return fputs(USAGE, stderr), 2;
     else folder = arg;
   }
-  if (command == NEW) return folder ? make_new(folder) : (fputs(USAGE, stderr), 2);
+  if (command == NEW) return folder ? make_new(folder, is_docs) : (fputs(USAGE, stderr), 2);
   if (folder && chdir(folder)) fail("%s: %s", folder, strerror(errno));
   if (command == BUILD) return build();
   if (command == PREVIEW && access("dist", F_OK)) fail("there is no dist here: `plumelet` makes it");

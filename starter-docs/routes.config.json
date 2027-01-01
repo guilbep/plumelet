@@ -1,0 +1,17 @@
+{
+  "basePath": { "en": "" },
+  "routes": [
+    { "key": "index", "path": "/", "title": "Start here" },
+    {
+      "section": "Writing",
+      "pages": [
+        { "key": "writing/pages", "title": "Pages and navigation" },
+        { "key": "writing/notes", "title": "Notes, code and tables" }
+      ]
+    },
+    {
+      "section": "Reference",
+      "pages": [{ "key": "reference/settings", "title": "Settings" }]
+    }
+  ]
+}

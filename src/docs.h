@@ -310,7 +310,7 @@ static void make_search_line(Page *page, int l, Str title, Str html) {
 
 static const char *search_file(int l) { return text("dist/search-%.*s.json", ARG(locales[l])).p; }
 static void prepare_search(void) {
-  makes_search = same(text_for(get(settings, S("search")), S("")), S("true")) || is(get(settings, S("search")), "true");
+  makes_search = is_on(settings, "search");
   for (int l = 0; l < locale_count; l++) {
     if (!makes_search) unlink(search_file(l));
     else if (!modified(search_file(l))) remake = state_changed = 1;

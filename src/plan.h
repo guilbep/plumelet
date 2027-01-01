@@ -239,6 +239,7 @@ static Str plain_html(Worker *w, Str source) {
     reserve(&text->plain, MD_ROOM(source.n));
     text->plain.n = md_complete(w->markdown, source.p, source.n, text->plain.p);
     text->has_plain = 1;
+    if (highlights) highlight(&text->plain, &text->other, &text->shifts, &text->shift_count, &text->shift_room);
   }
   return as_str(text->plain);
 }
@@ -258,6 +259,12 @@ static void convert(Worker *w, Str source) {
     text->is_ready = n > 0;
     const MdLink *links = md_links(w->markdown, &count);
     for (size_t i = 0; i < count; i++) add_body_link(text, links[i].at, links[i].size, 1);
+    if (highlights && highlight(&text->html, &text->other, &text->shifts, &text->shift_count, &text->shift_room)) {
+      for (size_t i = text->count, k = text->shift_count; i--;) {
+        while (k && text->shifts[k - 1].at > text->links[i].at) k--;
+        if (k) text->links[i].at += text->shifts[k - 1].more;
+      }
+    }
     return;
   }
   Str plain = plain_html(w, source);
