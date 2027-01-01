@@ -6,10 +6,13 @@ import { minify } from "vite";
 
 const [program, ...files] = process.argv.slice(2);
 const texts = files.map((file) => readFileSync(file, "utf8"));
-const { stdout } = spawnSync(program, ["js"], {
+const { stdout, status, signal, stderr } = spawnSync(program, ["js"], {
   input: texts.map((text) => `${text}\0`).join(""),
   maxBuffer: 1e9,
+  timeout: 60000,
 });
+if (status !== 0) throw new Error(`${program} js: ${signal ?? status} ${stderr}`);
+console.log(`${texts.length} scripts minified natively; now Oxc`);
 const results = stdout.toString().split("\0");
 let bad = 0,
   checked = 0,

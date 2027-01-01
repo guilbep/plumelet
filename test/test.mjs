@@ -232,6 +232,14 @@ test("scripts lose comments and spare spaces, or stay as they are", () => {
   assert.equal(page(b), "// one\nif (a) /b/.test(c)\n");
 });
 
+test("a link with a quote too many is read once", { skip: !program.endsWith("-check") }, () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": '<a href="/fsrc="age/x">{{ raw body }}</a>',
+  });
+  assert.equal(build(dir).status, 0);
+  assert.match(page("en/about.html"), /href="\/en\/fsrc="age\/x"/);
+});
+
 test("new makes a site, build fills it and preview serves that", async (t) => {
   const dir = join(work, "new");
   const run = (...args) => spawnSync(program, args, { encoding: "utf8" });

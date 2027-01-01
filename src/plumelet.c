@@ -720,16 +720,21 @@ static void put_url(Worker *w, Buf *out, Str link, Page *page, int l, int is_hre
   check_link(w, (Str){out->p + at, out->n - at}, link, page, l);
 }
 
-static void rewrite(Worker *w, Page *page, int l, Str name) {
+// From left to right, as with a plan: a link is not read again as another
+static void rewrite(Worker *w, Page *page, int l) {
   Buf *html = &w->html, *to = &w->small;
-  const char *p = html->p, *end = p + html->n, *at;
+  const char *p = html->p, *end = p + html->n, *href = p, *src = p; // where the next ones start
   to->n = 0;
-  while (p < end && (at = memmem(p, end - p, name.p, name.n))) {
-    at += name.n;
+  for (;;) {
+    if (href && href - 6 < p) href = (href = p < end ? memmem(p, end - p, "href=\"", 6) : NULL) ? href + 6 : NULL;
+    if (src && src - 5 < p) src = (src = p < end ? memmem(p, end - p, "src=\"", 5) : NULL) ? src + 5 : NULL;
+    const char *at = href && (!src || href < src) ? href : src;
+    if (!at) break;
     add(to, (Str){p, at - p});
     const char *close = memchr(at, '"', end - at);
-    if (!close) { p = at; break; }
-    put_url(w, to, (Str){at, close - at}, page, l, *name.p == 'h');
+    p = at;
+    if (!close) break;
+    put_url(w, to, (Str){at, close - at}, page, l, at == href);
     p = close;
   }
   add(to, (Str){p, end - p});
@@ -798,10 +803,7 @@ static void make_page(Worker *w, Page *page) {
       if (page->markdown) now.body = plain_html(w, source);
       w->html.n = 0;
       run(program, &now, &w->html);
-      if (rewrite_links) {
-        rewrite(w, page, l, S("href=\""));
-        rewrite(w, page, l, S("src=\""));
-      }
+      if (rewrite_links) rewrite(w, page, l);
       w->small.n = 0;
       reserve(&w->small, w->html.n + 1);
       w->small.n = minify_html(as_str(w->html), w->small.p);
