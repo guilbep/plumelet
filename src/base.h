@@ -165,14 +165,19 @@ static int64_t modified(const char *path) { // in nanoseconds; 0: there is none
 
 // A number for its size and date, which is another one once it changed. Newer is
 // not enough to ask for: a file that is moved here keeps its old date.
-static uint64_t stamp_of(const char *path, int64_t *newest) {
+typedef struct { int64_t size, time; uint64_t stamp; } Look; // all 0: there is none
+static Look look_at(const char *path) {
   struct stat s;
-  if (stat(path, &s) || !S_ISREG(s.st_mode)) return 0;
+  if (stat(path, &s) || !S_ISREG(s.st_mode)) return (Look){0};
   int64_t time = s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec;
-  if (time > *newest) *newest = time;
   uint64_t h = ((uint64_t)time ^ (uint64_t)s.st_size * 0x9E3779B97F4A7C15u) * 0xBF58476D1CE4E5B9u;
   h ^= h >> 31;
-  return h + !h;
+  return (Look){s.st_size, time, h + !h};
+}
+static uint64_t stamp_of(const char *path, int64_t *newest) {
+  Look look = look_at(path);
+  if (look.time > *newest) *newest = look.time;
+  return look.stamp;
 }
 
 // Appends the file, and leaves `slack` zero bytes after it. 0: there is none.
@@ -242,8 +247,42 @@ static void push(List *list, Str s) {
   list->items[list->count++] = s;
 }
 
+// ---- Finding by name
+
+static uint64_t hash(Str s) {
+  uint64_t h = 1469598103934665603u;
+  for (size_t i = 0; i < s.n; i++) h = (h ^ (unsigned char)s.p[i]) * 1099511628211u;
+  return h ^ h >> 32;
+}
+
+// A list whose texts are found without going through it. Open addressing: 0 is
+// empty, else the place in the list + 1.
+typedef struct { List list; uint32_t *at; size_t room; } Names;
+static size_t place_in(const Names *names, Str key) {
+  size_t i = hash(key) & (names->room - 1);
+  while (names->at[i] && !same(names->list.items[names->at[i] - 1], key)) i = (i + 1) & (names->room - 1);
+  return i;
+}
+static int found_in(const Names *names, Str key) { // its place in the list, or -1
+  return names->room ? (int)names->at[place_in(names, key)] - 1 : -1;
+}
+static void add_name(Names *names, Str key) { // the first of a name is the one that is found
+  if ((names->list.count + 1) * 2 > names->room) {
+    names->room = names->room ? names->room * 2 : 64;
+    names->at = alloc(names->room * sizeof(*names->at));
+    for (size_t i = 0; i < names->list.count; i++) {
+      size_t place = place_in(names, names->list.items[i]);
+      if (!names->at[place]) names->at[place] = i + 1;
+    }
+  }
+  size_t place = place_in(names, key);
+  push(&names->list, key);
+  if (!names->at[place]) names->at[place] = names->list.count;
+}
+
 // Files at any depth, relative to `root`
-static void find_files(List *list, const char *root, Str folder, int hidden) {
+// (`folders`: those in it go there, and are not gone into)
+static void find_files(List *list, const char *root, Str folder, int hidden, List *folders) {
   DIR *d = opendir(GLUE(str(root), S("/"), folder).p);
   if (!d) return;
   for (struct dirent *e; (e = readdir(d));) {
@@ -255,7 +294,8 @@ static void find_files(List *list, const char *root, Str folder, int hidden) {
       if (stat(GLUE(str(root), S("/"), path).p, &s)) continue;
       type = S_ISDIR(s.st_mode) ? DT_DIR : DT_REG;
     }
-    if (type == DT_DIR) find_files(list, root, GLUE(path, S("/")), hidden);
+    if (type == DT_DIR && folders) push(folders, GLUE(path, S("/")));
+    else if (type == DT_DIR) find_files(list, root, GLUE(path, S("/")), hidden, NULL);
     else push(list, path);
   }
   closedir(d);
@@ -297,7 +337,7 @@ static void sort_texts(List *list) {
 }
 static List sorted_files(const char *root, int hidden) {
   List list = {0};
-  find_files(&list, root, S(""), hidden);
+  find_files(&list, root, S(""), hidden, NULL);
   sort_texts(&list);
   return list;
 }
@@ -309,6 +349,8 @@ typedef struct Json {
   char type; // '{' '[' '"' or 'x' for the rest, which `text` has as it was
   Str key, text;
   struct Json *child, *next;
+  struct Json **index; // of an object with many names: open addressing
+  size_t room;
 } Json;
 typedef struct { const char *p, *end, *file; } JsonIn;
 
@@ -317,6 +359,9 @@ static void json_space(JsonIn *in) { while (in->p < in->end && blank(*in->p)) in
 
 static Str json_string(JsonIn *in) {
   Buf b = {0};
+  const char *start = in->p + 1, *stop = start;
+  while (stop < in->end && *stop != '"' && *stop != '\\') stop++;
+  if (stop < in->end && *stop == '"') return in->p = stop + 1, (Str){start, stop - start}; // as it is there
   for (in->p++; in->p < in->end && *in->p != '"'; in->p++) {
     if (*in->p != '\\') { add_char(&b, *in->p); continue; }
     char c = *++in->p;
@@ -347,6 +392,12 @@ static Str json_string(JsonIn *in) {
   return as_str(b);
 }
 
+static size_t place_of_name(const Json *json, Str key) {
+  size_t i = hash(key) & (json->room - 1);
+  while (json->index[i] && !same(json->index[i]->key, key)) i = (i + 1) & (json->room - 1);
+  return i;
+}
+
 static Json *json_value(JsonIn *in, int depth) {
   Json *json = alloc(sizeof(Json));
   json_space(in);
@@ -357,6 +408,7 @@ static Json *json_value(JsonIn *in, int depth) {
   } else if (c == '{' || c == '[') {
     char close = c == '{' ? '}' : ']';
     Json **last = &json->child;
+    size_t count = 0;
     in->p++;
     for (json_space(in); *in->p != close; json_space(in)) {
       Str key = {0};
@@ -373,8 +425,17 @@ static Json *json_value(JsonIn *in, int depth) {
       *last = json_value(in, depth + 1);
       (*last)->key = key;
       last = &(*last)->next;
+      count++;
     }
     in->p++;
+    if (c == '{' && count > 16) {
+      for (json->room = 64; json->room < count * 2;) json->room *= 2;
+      json->index = alloc(json->room * sizeof(Json *));
+      for (Json *j = json->child; j; j = j->next) {
+        size_t place = place_of_name(json, j->key);
+        if (!json->index[place]) json->index[place] = j;
+      }
+    }
   } else {
     const char *start = in->p;
     while (in->p < in->end && (*in->p == '-' || *in->p == '+' || *in->p == '.' || (*in->p >= '0' && *in->p <= '9') ||
@@ -399,6 +460,7 @@ static Json *read_json(const char *path) { // NULL: there is none
 static Json *get(Json *json, Str key) {
   if (!json || (json->type != '{' && json->type != '[')) return NULL;
   if (json->type == '{') {
+    if (json->index) return json->index[place_of_name(json, key)];
     for (Json *c = json->child; c; c = c->next) if (same(c->key, key)) return c;
     return NULL;
   }

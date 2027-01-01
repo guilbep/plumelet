@@ -81,16 +81,6 @@ static void *make_pictures(void *unused) {
   }
 }
 
-// The last of a name wins. `places` has where each is, by hash.
-static void add_asset(Str name, Str path, uint32_t *places, size_t room) {
-  size_t at = hash(name) % room;
-  for (; places[at]; at = (at + 1) % room) {
-    if (same(asset_names.items[places[at] - 1], name)) { asset_paths.items[places[at] - 1] = path; return; }
-  }
-  places[at] = asset_names.count + 1;
-  push(&asset_names, name), push(&asset_texts, (Str){NULL, 0}), push(&asset_paths, path);
-}
-
 static void forget_others(Str old) {
   List now = {0};
   for (size_t i = 0; i < picture_count; i++) {
@@ -135,22 +125,21 @@ static void make_images(int threads) {
 #endif
   struct timespec start, stop;
   clock_gettime(CLOCK_MONOTONIC, &start);
-  List list = files_in("src/assets/images");
   Buf old = {0};
   read_into(&old, PICTURES, 0);
   Str first = text("version " IMAGES_VERSION " %s\n", shrink ? "small" : "as they are"), known = S("");
   if (starts(as_str(old), first)) known = from(as_str(old), first.n);
-  pictures = alloc((list.count + 1) * sizeof(Picture));
+  pictures = alloc((asset_files.count + 1) * sizeof(Picture));
   size_t to_make = 0, slow = 0;
-  for (size_t i = 0; i < list.count; i++) {
-    Str name = list.items[i];
+  for (size_t i = 0; i < asset_files.count; i++) { // these are in order
+    if (!starts(asset_files.items[i], S("images/"))) continue;
+    Str name = from(asset_files.items[i], 7);
     const char *slash = memrchr(name.p, '/', name.n);
     Picture *p = &pictures[picture_count];
     *p = (Picture){.name = name, .file = slash ? from(name, slash + 1 - name.p) : name};
     if (!extension_of(p->file).n) continue;
-    struct stat s;
-    if (stat(text("src/assets/images/%.*s", ARG(name)).p, &s)) continue;
-    p->size = s.st_size, p->time = s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec;
+    if (!asset_looks[i].stamp) continue;
+    p->size = asset_looks[i].size, p->time = asset_looks[i].time;
     p->shrinks = shrink && is_photo(p->file);
     p->has_webp = p->shrinks;
     picture_count++;
@@ -197,14 +186,12 @@ static void make_images(int threads) {
 
   Buf now = {0};
   add(&now, first);
-  size_t room = picture_count * 4 + 1;
-  uint32_t *places = alloc(room * sizeof(*places));
   size_t made = 0, before = 0, after = 0;
   for (size_t i = 0; i < picture_count; i++) {
     Picture *p = &pictures[i];
     Str base = {p->file.p, p->file.n - extension_of(p->file).n};
-    add_asset(GLUE(S("/assets/images/"), p->file), p->path, places, room);
-    if (p->webp.n) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), p->webp, places, room);
+    add_asset(GLUE(S("/assets/images/"), p->file), (Str){NULL, 0}, p->path);
+    if (p->webp.n) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, p->webp);
     if (p->made == 2) printf("src/assets/images/%.*s: is no good image, and is copied as it is\n", ARG(p->name));
     if (p->made == 1) made++, before += p->before, after += p->after;
     add(&now, text("%.*s\t%lld %lld%s\t%.*s\t%.*s\n", ARG(p->name), p->size, p->time, p->has_webp ? "" : " one", ARG(p->path), ARG(p->webp)));

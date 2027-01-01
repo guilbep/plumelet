@@ -12,7 +12,7 @@ typedef struct {
   enum { P_TEXT, P_PUT, P_LINK, P_BODY, P_UNLESS, P_JUMP } type;
   Str text;
   Value a, b;
-  int differs, is_href, in_text;
+  int differs, is_href, in_text, in_tag; // in_tag: and not in quotes
   size_t to;
 } Step;
 typedef struct Plan {
@@ -164,7 +164,8 @@ static Plan *make_plan(Program *program, int l) {
     if (i == count) break;
     Op *op = &ops[i];
     Step *step = &steps[i];
-    *step = (Step){.a = op->a, .b = op->b, .differs = op->differs, .to = op->to, .in_text = place[i] == IN_TEXT};
+    *step = (Step){.a = op->a, .b = op->b, .differs = op->differs, .to = op->to, .in_text = place[i] == IN_TEXT,
+                    .in_tag = place[i] == IN_TAG || place[i] == AFTER_EQUALS};
     switch (op->type) {
       case O_PUT:
         step->type = P_PUT;
@@ -333,7 +334,10 @@ static int follow(Plan *plan, Worker *w, Now *now) {
       case P_PUT: {
         size_t start = out->n;
         put(out, &step->a, now, 0);
-        if (step->in_text && !is_plain((Str){out->p + start, out->n - start})) goto no;
+        Str value = {out->p + start, out->n - start};
+        if (step->in_text && !is_plain(value)) goto no;
+        // Nothing, or an equals sign: a quote after it would start something else
+        if (step->in_tag && (!value.n || has_space(value) || memchr(value.p, '=', value.n))) goto no;
         break;
       }
       case P_LINK:

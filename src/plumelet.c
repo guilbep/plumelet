@@ -43,16 +43,31 @@ static int64_t shared_time, language_time[LOCALES], asset_time, newest_page; // 
 static Str *outputs; // of each page, by language
 static uint64_t *stamps, *stamps_before; // the same, of its source
 static int make_all, remake, remake_language[LOCALES], listed_changed, state_changed;
+// In dev: what changed since the last build, when the system told it all. The
+// others are as they were, and are not looked at.
+static Names told;
+static int all_told;
+static uint64_t state_stamp; // of STATE, as the last build left it
+static int as_before(Str folder, Str name) { return all_told && found_in(&told, GLUE(folder, name)) < 0; }
 static List public_files; static uint64_t *public_stamps, *public_before;
-static List asset_names, asset_texts, asset_paths;
+static Names asset_names; static List asset_texts, asset_paths;
+static pthread_mutex_t asset_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static void add_asset(Str name, Str text, Str path) { // the last of a name wins
+  int at = found_in(&asset_names, name);
+  if (at < 0) add_name(&asset_names, name), push(&asset_texts, text), push(&asset_paths, path);
+  else asset_texts.items[at] = text, asset_paths.items[at] = path;
+}
 static Str asset_text(size_t i) { // pictures are only read when a page wants one inside
+  pthread_mutex_lock(&asset_lock);
   if (!asset_texts.items[i].p) {
     Buf b = {0};
     read_into(&b, text("dist%.*s", ARG(asset_paths.items[i])).p, 0);
     asset_texts.items[i] = b.p ? as_str(b) : S("");
   }
-  return asset_texts.items[i];
+  Str s = asset_texts.items[i];
+  pthread_mutex_unlock(&asset_lock);
+  return s;
 }
 
 // ---- On all processors
@@ -64,31 +79,62 @@ static int processors(void) {
   long n = sysconf(_SC_NPROCESSORS_ONLN);
   return n < 1 ? 1 : n > THREADS ? THREADS : (int)n;
 }
-typedef struct { void (*each)(void *, size_t); void *with; size_t count; int next; } Work;
+typedef struct { void (*each)(void *, size_t); void *with; size_t count, step; int next; } Work;
 static void *do_work(void *arg) {
   Work *work = arg;
-  for (size_t at; (at = (size_t)NEXT(work->next) * 32) < work->count;) {
-    for (size_t i = at; i < at + 32 && i < work->count; i++) work->each(work->with, i);
+  for (size_t at; (at = (size_t)NEXT(work->next) * work->step) < work->count;) {
+    for (size_t i = at; i < at + work->step && i < work->count; i++) work->each(work->with, i);
   }
   return NULL;
 }
-static void in_parallel(size_t count, void (*each)(void *, size_t), void *with) {
-  Work work = {each, with, count, 0};
+// `step`: how many to take at a time; a thread is worth it for four times as many
+static void in_parallel(size_t count, size_t step, void (*each)(void *, size_t), void *with) {
+  Work work = {each, with, count, step, 0};
   pthread_t ids[THREADS];
   int threads = processors();
-  if ((size_t)threads > count / 128 + 1) threads = count / 128 + 1;
+  if ((size_t)threads > count / (step * 4) + 1) threads = count / (step * 4) + 1;
   for (int i = 1; i < threads; i++) if (pthread_create(&ids[i], NULL, do_work, &work)) fail("cannot start a thread");
   do_work(&work);
   for (int i = 1; i < threads; i++) pthread_join(ids[i], NULL);
 }
 
+// What files are like now, in `folder`
+typedef struct { Str folder; const List *list; Look *looks; } Looks;
+static void look_at_file(void *with, size_t i) {
+  Looks *looks = with;
+  looks->looks[i] = look_at(GLUE(looks->folder, looks->list->items[i]).p);
+}
+static Look *look_at_all(Str folder, const List *list) {
+  Looks looks = {folder, list, alloc((list->count + 1) * sizeof(Look))};
+  in_parallel(list->count, 32, look_at_file, &looks);
+  return looks.looks;
+}
+
+// As files_in(), for many: folder by folder, and side by side once that helps
+typedef struct { const char *root; const List *folders; List *lists; } Listing;
+static void list_folder(void *with, size_t i) {
+  Listing *listing = with;
+  find_files(&listing->lists[i], listing->root, listing->folders->items[i], 0, NULL);
+}
+static List many_files_in(const char *root) {
+  List list = {0}, folders = {0};
+  push(&folders, S(""));
+  for (size_t at = 0; at < folders.count; at++) {
+    size_t left = folders.count - at;
+    if (list.count > 256 && left > 1) {
+      List rest = {folders.items + at, left, left}, *lists = alloc(left * sizeof(List));
+      in_parallel(left, 1, list_folder, &(Listing){root, &rest, lists});
+      for (size_t i = 0; i < left; i++) for (size_t k = 0; k < lists[i].count; k++) push(&list, lists[i].items[k]);
+      break;
+    }
+    find_files(&list, root, folders.items[at], 0, &folders);
+  }
+  sort_texts(&list);
+  return list;
+}
+
 // ---- Pages
 
-static uint64_t hash(Str s) {
-  uint64_t h = 1469598103934665603u;
-  for (size_t i = 0; i < s.n; i++) h = (h ^ (unsigned char)s.p[i]) * 1099511628211u;
-  return h ^ h >> 32;
-}
 static size_t place_of(Str key) {
   uint64_t h = hash(key);
   for (size_t i = h & (index_room - 1);; i = (i + 1) & (index_room - 1)) {
@@ -106,12 +152,16 @@ static Page new_page(Str key) {
   return (Page){.key = key, .hidden = 1, .file = texts, .path = texts + n, .title = texts + 2 * n,
                 .markdown = flags, .own = flags + n, .lists = flags + 2 * n};
 }
-static Page *page_with(Str key) {
-  if ((page_count + 1) * 2 > index_room) {
-    index_room = index_room ? index_room * 2 : 1024;
+static void room_for_pages(size_t count) {
+  if (count * 2 > index_room) {
+    if (!index_room) index_room = 1024;
+    while (count * 2 > index_room) index_room *= 2;
     page_index = alloc(index_room * sizeof(int));
     for (size_t i = 0; i < page_count; i++) page_index[place_of(pages[i].key)] = i + 1;
   }
+}
+static Page *page_with(Str key) {
+  room_for_pages(page_count + 1);
   size_t at = place_of(key);
   if (page_index[at]) return &pages[page_index[at] - 1];
   if (page_count == page_room) pages = realloc(pages, (page_room = page_room * 2 + 64) * sizeof(Page));
@@ -134,7 +184,8 @@ static void load_pages(Json *config) {
       page->title[l] = text_for(get(r, S("title")), locales[l]);
     }
   }
-  List files = files_in("src/pages");
+  List files = many_files_in("src/pages");
+  room_for_pages(page_count + files.count);
   for (size_t i = 0; i < files.count; i++) {
     Str key = files.items[i];
     int markdown = ends(key, S(".md")), own = -1;
@@ -250,17 +301,25 @@ static void read_item(void *listed, size_t i) {
 static Items pages_in(Str folder, int l) { // read once, for all that list them
   static Listed *lists;
   static size_t list_count;
-  for (size_t i = 0; i < list_count; i++) if (lists[i].l == l && same(lists[i].folder, folder)) return lists[i].items;
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&lock);
+  for (size_t i = 0; i < list_count; i++) {
+    if (lists[i].l != l || !same(lists[i].folder, folder)) continue;
+    Items items = lists[i].items;
+    pthread_mutex_unlock(&lock);
+    return items;
+  }
   Listed list = {.folder = folder, .l = l, .pages = alloc((page_count + 1) * sizeof(Page *))};
   Str prefix = text("%.*s/", ARG(folder));
   for (size_t i = 0; i < page_count; i++) {
     if (pages[i].markdown[l] && pages[i].file[l].n && starts(pages[i].key, prefix)) list.pages[list.items.count++] = &pages[i];
   }
   list.items.items = alloc((list.items.count + 1) * sizeof(Item));
-  in_parallel(list.items.count, read_item, &list);
+  in_parallel(list.items.count, 32, read_item, &list);
   qsort(list.items.items, list.items.count, sizeof(Item), by_date);
   lists = realloc(lists, (list_count + 1) * sizeof(*lists));
   lists[list_count++] = list;
+  pthread_mutex_unlock(&lock);
   return list.items;
 }
 
@@ -273,34 +332,49 @@ typedef struct {
   Str layout;
   int lists_pages; // depends on other pages
   int depth;
+  int tries, differs; // tries: what has to be the same on all pages and is not sets `differs`, and is no mistake yet
   Program *inner;  // what `raw body` is, when it is another template
   size_t barrier;
 } Build;
 
-static List names; static Node **nodes; // templates that were read
-static Node *template(const char *folder, Str name) {
-  Str path = text("src/%s/%.*s.html", folder, ARG(name));
-  for (size_t i = 0; i < names.count; i++) if (same(names.items[i], path)) return nodes[i];
+static Node *read_template(Str path) {
   Buf b = {0};
   if (!read_into(&b, path.p, 1)) fail("there is no %s", path.p);
   TemplateIn in = {as_str(b), path.p};
-  push(&names, path);
-  nodes = realloc(nodes, names.count * sizeof(Node *));
-  size_t at = names.count - 1;
-  nodes[at] = NULL;
-  Node *read = read_nodes(&in, 0, NULL);
-  return nodes[at] = read;
+  return read_nodes(&in, 0, NULL);
+}
+static Node *template(const char *folder, Str name) { // of layouts and partials: read once
+  static Names names;
+  static Node **nodes;
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  Str path = GLUE(S("src/"), str(folder), S("/"), name, S(".html"));
+  pthread_mutex_lock(&lock);
+  int at = found_in(&names, path);
+  if (at < 0) {
+    add_name(&names, path);
+    at = names.list.count - 1;
+    nodes = realloc(nodes, names.list.count * sizeof(Node *));
+    nodes[at] = read_template(path);
+  }
+  Node *found = nodes[at];
+  pthread_mutex_unlock(&lock);
+  return found;
 }
 
 static Value constant(Str s) { return (Value){.text = s}; }
 static Value evaluate(Build *b, Var *vars, Str source);
 
-static List untranslated; // messages
+// Each once, with the first of the files it is in: whichever page comes first
+static Names untranslated; static List untranslated_in;
 static void missing_translation(int l, Str key, const char *file, int shown) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
   Str message = text("src/data/%.*s.json has no \"%.*s\": ", ARG(locales[l]), ARG(key));
-  for (size_t i = 0; i < untranslated.count; i++) if (starts(untranslated.items[i], message)) return;
-  if (shown) push(&untranslated, text("%.*s%s shows the \"%.*s\" text", ARG(message), file, ARG(locales[default_locale])));
-  else push(&untranslated, text("%.*s%s shows the key", ARG(message), file));
+  Str in = shown ? text("%s shows the \"%.*s\" text", file, ARG(locales[default_locale])) : text("%s shows the key", file);
+  pthread_mutex_lock(&lock);
+  int at = found_in(&untranslated, message);
+  if (at < 0) add_name(&untranslated, message), push(&untranslated_in, in);
+  else if (compare(in, untranslated_in.items[at]) < 0) untranslated_in.items[at] = in;
+  pthread_mutex_unlock(&lock);
 }
 
 static Value variable(Build *b, Var *vars, Str name) {
@@ -336,11 +410,13 @@ static Value variable(Build *b, Var *vars, Str name) {
 }
 
 static Str known(Build *b, Value v, Str what) {
-  if (v.kind != CONSTANT) fail("%s: %.*s has to be the same on all pages", b->file, ARG(what));
+  if (v.kind != CONSTANT && !b->tries) fail("%s: %.*s has to be the same on all pages", b->file, ARG(what));
+  if (v.kind != CONSTANT) return b->differs = 1, S("");
   return v.text;
 }
 static int locale_named(Build *b, Str name) {
   for (int l = 0; l < locale_count; l++) if (same(locales[l], name)) return l;
+  if (b->differs) return 0;
   fail("%s: there is no language \"%.*s\"", b->file, ARG(name));
   return 0;
 }
@@ -382,6 +458,7 @@ static Value evaluate(Build *b, Var *vars, Str source) {
   if (!rest.n) return variable(b, vars, verb);
   if (same(verb, S("t"))) {
     Str key = expand(b, vars, word(&rest));
+    if (b->differs) return constant(key);
     Json *found = get_path(data[b->locale], key);
     if (!found) {
       found = get_path(data[default_locale], key);
@@ -421,10 +498,10 @@ static Value evaluate(Build *b, Var *vars, Str source) {
     return constant((Str){copy, s.n});
   }
   if (same(verb, S("asset")) || same(verb, S("inline"))) {
-    for (size_t i = 0; i < asset_names.count; i++) {
-      if (same(asset_names.items[i], rest)) return constant(same(verb, S("asset")) ? asset_paths.items[i] : asset_text(i));
-    }
-    fail("%s: there is no asset %.*s", b->file, ARG(rest));
+    int at = found_in(&asset_names, rest);
+    if (at < 0 && b->differs) return constant(S(""));
+    if (at < 0) fail("%s: there is no asset %.*s", b->file, ARG(rest));
+    return constant(same(verb, S("asset")) ? asset_paths.items[at] : asset_text(at));
   }
   fail("%s: {{ %.*s }} is not understood", b->file, ARG(source));
   return constant(S(""));
@@ -434,7 +511,7 @@ static int is_true(Str s) { return s.n && !same(s, S("false")) && !same(s, S("nu
 
 static void work_out(Build *b, Program *out, Node *node, Var *vars) {
   if (++b->depth > 100) fail("%s: templates include each other", b->file);
-  for (; node; node = node->next) {
+  for (; node && !b->differs; node = node->next) {
     switch (node->type) {
       case TEXT:
         add_text(out, node->text, &b->barrier);
@@ -450,7 +527,8 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
           b->barrier = 0;
           work_out(b, &part, template("partials", partial), vars);
           b->barrier = barrier;
-          if (part.count > 1 || (part.count && part.ops[0].type != O_TEXT)) fail("%s: %.*s has to be the same on all pages", b->file, ARG(partial));
+          if (b->tries) b->differs = 1;
+          else if (part.count > 1 || (part.count && part.ops[0].type != O_TEXT)) fail("%s: %.*s has to be the same on all pages", b->file, ARG(partial));
           Value body = b->body;
           body.text = evaluate(b, vars, rest).text; // where
           body.prefix = part.count ? part.ops[0].a.text : S(""); // what
@@ -486,6 +564,10 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
         if (x.kind == CONSTANT && y.kind == CONSTANT) {
           int yes = with.n ? same(x.text, y.text) != differs : is_true(x.text);
           work_out(b, out, yes ? node->then : node->otherwise, vars);
+          break;
+        }
+        if (b->tries && (x.kind == F_TITLE || y.kind == F_TITLE)) { // a branch that no page takes may have mistakes
+          b->differs = 1;
           break;
         }
         size_t unless = out->count;
@@ -546,37 +628,47 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
 }
 
 // A template of pages in this language, inside its layouts
-typedef struct { Str name; int locale, lists_pages; Program program; struct Plan *plan; } Worked;
+typedef struct { Str name; int locale, lists_pages, tried, for_templates; Program program; struct Plan *plan; } Worked;
 static struct Plan *make_plan(Program *program, int l);
-static Program with_layouts(Str layout, int l, Program *inner, Value title, int *lists_pages) {
+static Program with_layouts(Str layout, int l, Program *inner, Value title, int *lists_pages, int depth, int *tries) {
   Program program = {0};
-  Build b = {.locale = l, .title = title, .body = {.kind = F_BODY}, .inner = inner};
+  Build b = {.locale = l, .title = title, .body = {.kind = F_BODY}, .inner = inner, .tries = tries != NULL};
   b.file = text("src/layouts/%.*s.html", ARG(layout)).p;
   work_out(&b, &program, template("layouts", layout), NULL);
   *lists_pages |= b.lists_pages;
+  if (tries) *tries |= b.differs;
   if (!b.layout.n) return program;
-  static int depth;
-  if (++depth > 20) fail("%s: layouts are inside each other", b.file);
+  if (depth > 20) fail("%s: layouts are inside each other", b.file);
   Program inside = program;
-  program = with_layouts(b.layout, l, &inside, b.title, lists_pages);
-  depth--;
+  program = with_layouts(b.layout, l, &inside, b.title, lists_pages, depth + 1, tries);
   return program;
 }
 
 static Worked **layouts;
 static size_t layout_count;
 static pthread_mutex_t layout_lock = PTHREAD_MUTEX_INITIALIZER;
-static Worked *layout_for(Str name, int l) {
+// For Markdown; or, the same for all templates that are in it, when it can be:
+// nothing that is worked out may depend on the title, nor look at the body
+static int fits_templates(Program *program) {
+  for (size_t i = 0; i < program->count; i++) {
+    Op *op = &program->ops[i];
+    if (op->b.kind == F_BODY || (op->a.kind == F_BODY && (op->type != O_RAW || op->a.text.n || op->a.prefix.n))) return 0;
+  }
+  return 1;
+}
+static Worked *layout_for(Str name, int l, int for_templates) {
   pthread_mutex_lock(&layout_lock);
   Worked *found = NULL;
   for (size_t i = 0; i < layout_count && !found; i++) {
-    if (layouts[i]->locale == l && same(layouts[i]->name, name)) found = layouts[i];
+    if (layouts[i]->locale == l && layouts[i]->tried == for_templates && same(layouts[i]->name, name)) found = layouts[i];
   }
   if (!found) {
     found = alloc(sizeof(Worked));
-    *found = (Worked){.name = text("%.*s", ARG(name)), .locale = l};
-    found->program = with_layouts(found->name, l, NULL, (Value){.kind = F_TITLE}, &found->lists_pages);
-    found->plan = make_plan(&found->program, l);
+    *found = (Worked){.name = text("%.*s", ARG(name)), .locale = l, .tried = for_templates};
+    int differs = 0;
+    found->program = with_layouts(found->name, l, NULL, (Value){.kind = F_TITLE}, &found->lists_pages, 1, for_templates ? &differs : NULL);
+    if (for_templates) found->for_templates = !differs && fits_templates(&found->program);
+    else found->plan = make_plan(&found->program, l);
     layouts = realloc(layouts, (layout_count + 1) * sizeof(*layouts));
     layouts[layout_count++] = found;
   }
@@ -597,12 +689,12 @@ typedef struct {
 } Text;
 
 typedef struct {
-  Buf source, html, small;
+  Buf source, html, small, title, body;
   Text text;
   List links; // to check: the path, the link as written, the page that has it
   Fields fields;
   Markdown *markdown;
-  Worked *layout[LOCALES]; // the last one
+  Worked *layout[LOCALES], *outer[LOCALES]; // the last one; and of a template
   int made, same, planned, makes_extras;
 } Worker;
 typedef struct { Page *page; int l; Str title, body; Fields *fields; } Now;
@@ -805,11 +897,13 @@ static void rewrite(Worker *w, Page *page, int l) {
 }
 
 // While pages are made there is no STATE: if the build stops half way, the next
-// one makes them all
+// one makes them all. It has to know what was made, to delete what goes: that is
+// in UNFINISHED then.
 static void drop_state(void), make_extras(void);
 #include "plan.h"
 static void make_page(Worker *w, Page *page) {
   Str read = {0}, source = {0};
+  Node *nodes = NULL;
   for (int l = 0; l < locale_count; l++) {
     if (!page->file[l].n || !page->path[l].n) continue;
     char input[4096];
@@ -818,9 +912,10 @@ static void make_page(Worker *w, Page *page) {
     Str output = outputs[at];
     int64_t newest = language_time[l] > shared_time ? language_time[l] : shared_time;
     if (page->lists[l] && newest_page > newest) newest = newest_page;
-    stamps[at] = stamp_of(input, &newest);
+    int is_known = stamps_before[at] && as_before(S("src/pages/"), page->file[l]);
+    stamps[at] = is_known ? stamps_before[at] : stamp_of(input, &newest);
     if (!remake && !remake_language[l] && stamps[at] == stamps_before[at] && !(page->lists[l] && listed_changed) &&
-        modified(output.p) > newest) { w->same++; continue; } // at the same instant: it may be older
+        (is_known || modified(output.p) > newest)) { w->same++; continue; } // at the same instant: it may be older
     if (!w->made) drop_state();
     w->made++;
     Now now = {.page = page, .l = l, .fields = &w->fields};
@@ -842,22 +937,27 @@ static void make_page(Worker *w, Page *page) {
       Str layout = field(&w->fields, S("layout"));
       if (!layout.n) layout = default_layout;
       Worked *worked = w->layout[l];
-      if (!worked || !same(worked->name, layout)) worked = w->layout[l] = layout_for(layout, l);
+      if (!worked || !same(worked->name, layout)) worked = w->layout[l] = layout_for(layout, l, 0);
       program = &worked->program;
       plan = worked->plan;
       page->lists[l] = worked->lists_pages;
     } else {
-      pthread_mutex_lock(&layout_lock); // shares the templates
-      Str name = page->file[l];
-      name.n -= 5;
       Build b = {.locale = l, .file = input, .title = constant(page->key), .body = constant(S(""))};
-      work_out(&b, &own, template("pages", name), NULL);
+      if (!same(read, page->file[l])) nodes = read_template(str(input)), read = page->file[l];
+      work_out(&b, &own, nodes, NULL);
       int lists = b.lists_pages;
-      if (b.layout.n) own = with_layouts(b.layout, l, &(Program){own.ops, own.count, own.room}, b.title, &lists);
-      page->lists[l] = lists;
-      pthread_mutex_unlock(&layout_lock);
       w->fields.count = 0;
       program = &own;
+      Worked *outer = b.layout.n ? w->outer[l] : NULL;
+      if (b.layout.n && (!outer || !same(outer->name, b.layout))) outer = w->outer[l] = layout_for(b.layout, l, 1);
+      if (outer && outer->for_templates) {
+        w->title.n = w->body.n = 0;
+        put(&w->title, &b.title, &now, 1), run(&own, &now, &w->body);
+        now.title = as_str(w->title), now.body = as_str(w->body);
+        program = &outer->program;
+        lists |= outer->lists_pages;
+      } else if (outer) own = with_layouts(b.layout, l, &(Program){own.ops, own.count, own.room}, b.title, &lists, 1, NULL);
+      page->lists[l] = lists;
     }
     int ready = plan && follow(plan, w, &now);
 #ifdef CHECK_PLANS // both ways
@@ -907,7 +1007,21 @@ static void shared(const char *path) { // with its name: another may take its pl
 }
 static void shared_folder(const char *folder) {
   List list = files_in(folder);
-  for (size_t i = 0; i < list.count; i++) shared(text("%s/%.*s", folder, ARG(list.items[i])).p);
+  for (size_t i = 0; i < list.count; i++) shared(GLUE(str(folder), S("/"), list.items[i]).p);
+}
+static List asset_files; static Look *asset_looks;
+static void shared_assets(void) { // images and the like; stylesheets, scripts and Markdown also for asset_stamp
+  asset_files = files_in("src/assets"), asset_looks = look_at_all(S("src/assets/"), &asset_files);
+  for (size_t i = 0; i < asset_files.count; i++) {
+    Str name = asset_files.items[i];
+    Look look = asset_looks[i];
+    uint64_t stamp = hash(name) ^ look.stamp;
+    mix(&shared_stamp, stamp);
+    if (look.time > shared_time) shared_time = look.time;
+    if (starts(name, S("images/")) && !ends(name, S(".css"))) continue;
+    mix(&asset_stamp, stamp);
+    if (look.time > asset_time) asset_time = look.time;
+  }
 }
 static uint64_t shared_program_stamp;
 static void shared_program(void) { // another one may make other pages
@@ -923,7 +1037,7 @@ static void shared_program(void) { // another one may make other pages
 #include "checks.h"
 #include "pictures.h"
 
-static void drop_state(void) { unlink(STATE); }
+static void drop_state(void) { rename(STATE, UNFINISHED); }
 
 // Without reading it into memory, when the system can: videos are large
 static void copy_file(const char *source, const char *copy) {
@@ -948,18 +1062,23 @@ static void copy_file(const char *source, const char *copy) {
   close(in), close(out);
 }
 
+static void copy_one(void *own_manifest, size_t i) {
+  Str name = public_files.items[i];
+  if (memmem(name.p, name.n, "site.webmanifest", 16) && *(int *)own_manifest) return;
+  if (!make_all && public_before[i] && as_before(S("public/"), name)) {
+    public_stamps[i] = public_before[i];
+    return;
+  }
+  const char *source = GLUE(S("public/"), name).p, *copy = GLUE(S("dist/"), name).p;
+  Look look = look_at(source);
+  public_stamps[i] = look.stamp;
+  if (!make_all && look.stamp == public_before[i] && modified(copy) >= look.time) return;
+  copy_file(source, copy);
+  (void)SET_ONCE(state_changed);
+}
 static void copy_public(void) {
   int own_manifest = wanted("webManifest", 1);
-  for (size_t i = 0; i < public_files.count; i++) {
-    Str name = public_files.items[i];
-    if (memmem(name.p, name.n, "site.webmanifest", 16) && own_manifest) continue;
-    const char *source = text("public/%.*s", ARG(name)).p, *copy = text("dist/%.*s", ARG(name)).p;
-    int64_t newest = 0;
-    public_stamps[i] = stamp_of(source, &newest);
-    if (!make_all && public_stamps[i] == public_before[i] && modified(copy) >= newest) continue;
-    copy_file(source, copy);
-    state_changed = 1;
-  }
+  in_parallel(public_files.count, 32, copy_one, &own_manifest);
 }
 
 // Files with their hash in the name
@@ -977,9 +1096,7 @@ static void copy_assets(const char *folder, const char *to) {
     }
     Str extension = {dot, name.p + name.n - dot};
     Str path = text("/assets/%s/%.*s.%.*s%.*s", to, (int)(dot - file.p), file.p, ARG(short_hash(as_str(b))), ARG(extension));
-    push(&asset_names, text("/assets/%s/%.*s", to, ARG(file)));
-    push(&asset_texts, as_str(b));
-    push(&asset_paths, path);
+    add_asset(text("/assets/%s/%.*s", to, ARG(file)), as_str(b), path);
     const char *output = text("dist%.*s", ARG(path)).p;
     if (make_all || !modified(output)) write_file(output, as_str(b));
   }
@@ -1030,9 +1147,7 @@ static void make_css(void) {
     add_css(&b, &seen, text("src/assets/css/%.*s", ARG(name)));
     Str css = minify_css(as_str(b));
     Str path = text("/assets/styles/%.*s.%.*s.css", (int)name.n - 4, name.p, ARG(short_hash(css)));
-    push(&asset_names, text("/assets/styles/%.*s", ARG(name)));
-    push(&asset_texts, css);
-    push(&asset_paths, path);
+    add_asset(text("/assets/styles/%.*s", ARG(name)), css, path);
     const char *output = text("dist%.*s", ARG(path)).p;
     if (make_all || !modified(output)) write_file(output, css);
   }
@@ -1054,11 +1169,15 @@ static void find_assets(void) {
   Str first = next_line(&rest);
   known_assets = rest;
   int right = take_stamp(&first) == asset_stamp;
+  List paths = {0};
   while (right && rest.n) {
     Str line = next_line(&rest);
     const char *tab = memchr(line.p, '\t', line.n);
-    right = !line.n || (tab && modified(text("dist%.*s", ARG(from(line, tab + 1 - line.p))).p));
+    if (tab) push(&paths, from(line, tab + 1 - line.p));
+    right = !line.n || tab;
   }
+  Look *looks = right ? look_at_all(S("dist"), &paths) : NULL;
+  for (size_t i = 0; right && i < paths.count; i++) right = looks[i].stamp != 0;
   if (!right) known_assets = (Str){0};
 }
 static void add_known(void) { // up to the empty line
@@ -1066,17 +1185,17 @@ static void add_known(void) { // up to the empty line
     Str line = next_line(&known_assets);
     if (!line.n) return;
     size_t tab = (const char *)memchr(line.p, '\t', line.n) - line.p;
-    push(&asset_names, (Str){line.p, tab}), push(&asset_texts, (Str){NULL, 0}), push(&asset_paths, from(line, tab + 1));
+    add_asset((Str){line.p, tab}, (Str){NULL, 0}, from(line, tab + 1));
   }
 }
 static void keep_assets(size_t images, size_t after) { // where those start, and what follows them
   Buf now = {0};
   List paths = {0};
   add_stamp(&now, '=', asset_stamp), add_char(&now, '\n');
-  for (size_t i = 0; i < asset_names.count; i++) {
+  for (size_t i = 0; i < asset_names.list.count; i++) {
     if (i == after) add_char(&now, '\n');
     if (i >= images && i < after) continue;
-    add(&now, asset_names.items[i]), add_char(&now, '\t'), add(&now, asset_paths.items[i]), add_char(&now, '\n');
+    add(&now, asset_names.list.items[i]), add_char(&now, '\t'), add(&now, asset_paths.items[i]), add_char(&now, '\n');
     push(&paths, asset_paths.items[i]);
   }
   if (paths.count) qsort(paths.items, paths.count, sizeof(Str), by_text);
@@ -1092,18 +1211,14 @@ static void keep_assets(size_t images, size_t after) { // where those start, and
 }
 
 static void make_assets(void) {
-  for (List list = files_in("src/assets"); list.count; list.count--) {
-    Str name = list.items[list.count - 1];
-    if (!starts(name, S("images/")) || ends(name, S(".css"))) mix(&asset_stamp, hash(name) ^ stamp_of(GLUE(S("src/assets/"), name).p, &asset_time));
-  }
   mix(&asset_stamp, shared_program_stamp);
   find_assets();
   int known = known_assets.p != NULL;
   if (known) add_known();
   else make_css(), copy_assets("js", "js");
-  size_t images = asset_names.count;
+  size_t images = asset_names.list.count;
   make_images(processors());
-  size_t after = asset_names.count;
+  size_t after = asset_names.list.count;
   if (known) add_known();
   else copy_assets("markdown", "markdown"), keep_assets(images, after);
 }
@@ -1111,17 +1226,18 @@ static void make_assets(void) {
 static void write_manifest(void) {
   Buf b = {0};
   add(&b, S("{"));
-  for (size_t i = 0; i < asset_names.count; i++) {
+  for (size_t i = 0; i < asset_names.list.count; i++) {
     add(&b, i ? S(",\n  ") : S("\n  "));
-    add_json_text(&b, asset_names.items[i]), add(&b, S(": ")), add_json_text(&b, asset_paths.items[i]);
+    add_json_text(&b, asset_names.list.items[i]), add(&b, S(": ")), add_json_text(&b, asset_paths.items[i]);
   }
-  add(&b, asset_names.count ? S("\n}") : S("}"));
+  add(&b, asset_names.list.count ? S("\n}") : S("}"));
   write_changed("dist/asset-manifest.json", as_str(b));
 }
 
 #include "dev.h"
 
 static int build(void) { // returns what the program does
+  if (all_told && stamp_of(STATE, &(int64_t){0}) != state_stamp) all_told = 0; // another build wrote it
   struct timespec start, stop;
   clock_gettime(CLOCK_MONOTONIC, &start);
   md_start();
@@ -1153,7 +1269,7 @@ static int build(void) { // returns what the program does
   shared_program();
   shared_folder("src/layouts");
   shared_folder("src/partials");
-  shared_folder("src/assets");
+  shared_assets();
   load_pages(config);
   index_paths();
   compare_with_last();
@@ -1176,7 +1292,7 @@ static int build(void) { // returns what the program does
   }
   int problems = report(workers, threads);
   if (problems) shared_stamp = 0; // the next build makes all pages, and reports them again
-  if (made || state_changed || problems) write_file(STATE, page_list());
+  if (made || state_changed || problems) write_file(STATE, page_list()), unlink(UNFINISHED);
   clock_gettime(CLOCK_MONOTONIC, &stop);
   printf("%d pages made, %d unchanged, in %.1f ms\n", made, unchanged,
          (stop.tv_sec - start.tv_sec) * 1e3 + (stop.tv_nsec - start.tv_nsec) / 1e6);

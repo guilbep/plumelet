@@ -101,6 +101,7 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 - Three sites, the starter, the 2,000 pages and a real one of 140, have HTML, sitemaps, manifests and stylesheets that are byte for byte the plugin's.
 - `fuzz` makes random pages, and compares the fast converter with md4c, and the assembly with C. `compare.mjs` compares both with the plugin.
 - `fuzz-site.mjs` builds sites with random mistakes in their templates, settings and pages.
+- `fuzz-dev.mjs` changes, moves, links and deletes files at random while `plumelet dev` runs, which then has to have what a new build makes.
 - `minify-check.mjs` does that for HTML and CSS. `minify-js-check.mjs` has Oxc read scripts before and after.
 - `images.mjs` compares images of 28 kinds with what sharp makes, and then tries broken ones.
 - `build.sh check` makes each page both ways, with and without the layout that was worked out before, under AddressSanitizer.
