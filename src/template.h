@@ -4,9 +4,11 @@
 //   {{ t nav.pages }}                        a translation; {{ t about.0 name='x' }} fills {{name}} in it
 //   {{ url about }}  {{ here fr }}           a page's path; this page in another language
 //   {{ full here fr }}                       with the site's address
+//   {{ raw toc }}                           links to the headings of a Markdown page
+//   {{ nav.section }}  {{ nav.next.path }}   where the page is in the navigation: also tab, group, title, previous
 //   {{ asset /assets/styles/site.css }}      the hashed path; `inline` for the content
 //   {{ if a == b }} … {{ else }} … {{ end }} also `!=`, or a value alone
-//   {{ each l in languages }} … {{ end }}    also `menu`, and `pages blog`
+//   {{ each l in languages }} … {{ end }}    also `menu`, `tabs`, and `pages blog`
 //   {{ body with posts at '<!-- posts -->' }} the body, with a partial in place of a mark
 //   {{ include header }}  {{ layout main }}  {{ title = t home.title }}
 //
@@ -27,10 +29,10 @@ typedef struct Node {
 } Node;
 
 // What a page gives to its layout
-typedef enum { CONSTANT, F_TITLE, F_BODY, F_KEY, F_PATH, F_SECTION, F_DATA, F_HERE, THING } Kind;
+typedef enum { CONSTANT, F_TITLE, F_BODY, F_KEY, F_PATH, F_SECTION, F_DATA, F_HERE, F_TOC, F_NAV, THING } Kind;
 typedef struct {
   Kind kind;
-  Str text;    // CONSTANT; F_DATA: which one
+  Str text;    // CONSTANT; F_DATA, F_NAV: which one
   int locale;  // F_HERE
   Str prefix;  // before the value
   void *thing; // THING: a menu item or a page, for its fields

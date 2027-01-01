@@ -7,6 +7,8 @@
 #define PICTURES ".plumelet/images"
 #define CACHE ".plumelet/cache"
 
+#define BESIDE "../../pages/" // from there to the images next to pages
+
 typedef struct {
   Str name, file;        // in src/assets/images; and without its folders
   long long size, time;
@@ -40,7 +42,7 @@ static void keep(Str path, Str content) {
 
 static void make_picture(Picture *p) {
   Buf original = {0}, small = {0}, webp = {0};
-  const char *source = text("src/assets/images/%.*s", ARG(p->name)).p;
+  const char *source = starts(p->name, S(BESIDE)) ? text("src/%.*s", ARG(from(p->name, 6))).p : text("src/assets/images/%.*s", ARG(p->name)).p;
   if (!read_into(&original, source, 0)) fail("%s is gone", source);
   Str hash = short_hash(as_str(original)), extension = extension_of(p->file);
   Str base = {p->file.p, p->file.n - extension.n};
@@ -129,24 +131,32 @@ static void make_images(int threads) {
   read_into(&old, PICTURES, 0);
   Str first = text("version " IMAGES_VERSION " %s\n", shrink ? "small" : "as they are"), known = S("");
   if (starts(as_str(old), first)) known = from(as_str(old), first.n);
-  pictures = alloc((asset_files.count + 1) * sizeof(Picture));
+  size_t beside = beside_pages.count;
+  pictures = alloc((asset_files.count + beside + 1) * sizeof(Picture));
   size_t to_make = 0, slow = 0;
-  for (size_t i = 0; i < asset_files.count; i++) { // these are in order
-    if (!starts(asset_files.items[i], S("images/"))) continue;
-    Str name = from(asset_files.items[i], 7);
+  for (size_t i = 0; i < beside + asset_files.count; i++) { // these are in order
+    Str name;
+    Look look;
+    if (i < beside) {
+      name = GLUE(S(BESIDE), beside_pages.items[i]), look = beside_looks[i];
+    } else {
+      name = asset_files.items[i - beside], look = asset_looks[i - beside];
+      if (!starts(name, S("images/"))) continue;
+      name = from(name, 7);
+    }
     const char *slash = memrchr(name.p, '/', name.n);
     Picture *p = &pictures[picture_count];
     *p = (Picture){.name = name, .file = slash ? from(name, slash + 1 - name.p) : name};
     if (!extension_of(p->file).n) continue;
-    if (!asset_looks[i].stamp) continue;
-    p->size = asset_looks[i].size, p->time = asset_looks[i].time;
+    if (!look.stamp) continue;
+    p->size = look.size, p->time = look.time;
     p->shrinks = shrink && is_photo(p->file);
     p->has_webp = p->shrinks;
     picture_count++;
   }
   // A .webp made by hand is used instead
   List own_webp = {0};
-  for (size_t i = 0; i < picture_count; i++) if (ends(pictures[i].file, S(".webp"))) push(&own_webp, pictures[i].file);
+  for (size_t i = 0; i < picture_count; i++) if (ends(pictures[i].file, S(".webp")) && !starts(pictures[i].name, S(BESIDE))) push(&own_webp, pictures[i].file);
   if (own_webp.count) qsort(own_webp.items, own_webp.count, sizeof(Str), by_text);
   for (size_t i = 0; i < picture_count; i++) {
     Picture *p = &pictures[i];
@@ -190,14 +200,16 @@ static void make_images(int threads) {
   for (size_t i = 0; i < picture_count; i++) {
     Picture *p = &pictures[i];
     Str base = {p->file.p, p->file.n - extension_of(p->file).n};
-    add_asset(GLUE(S("/assets/images/"), p->file), (Str){NULL, 0}, p->path);
-    if (p->webp.n) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, p->webp);
-    if (p->name.n > p->file.n) { // with its folder as well: two of them can have an `image.png`
+    int is_beside = starts(p->name, S(BESIDE));
+    if (is_beside) add_asset(GLUE(S("/pages/"), from(p->name, strlen(BESIDE))), (Str){NULL, 0}, p->webp.n ? p->webp : p->path);
+    else add_asset(GLUE(S("/assets/images/"), p->file), (Str){NULL, 0}, p->path);
+    if (p->webp.n && !is_beside) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, p->webp);
+    if (p->name.n > p->file.n && !is_beside) { // with its folder as well: two of them can have an `image.png`
       add_asset(GLUE(S("/assets/images/"), p->name), (Str){NULL, 0}, p->path);
       base = (Str){p->name.p, p->name.n - extension_of(p->name).n};
       if (p->webp.n) add_asset(GLUE(S("/assets/images/"), base, S(".webp")), (Str){NULL, 0}, p->webp);
     }
-    if (p->made == 2) printf("src/assets/images/%.*s: is no good image, and is copied as it is\n", ARG(p->name));
+    if (p->made == 2) printf("src/%.*s: is no good image, and is copied as it is\n", ARG(is_beside ? from(p->name, 6) : GLUE(S("assets/images/"), p->name)));
     if (p->made == 1) made++, before += p->before, after += p->after;
     add(&now, text("%.*s\t%lld %lld%s\t%.*s\t%.*s\n", ARG(p->name), p->size, p->time, p->has_webp ? "" : " one", ARG(p->path), ARG(p->webp)));
   }

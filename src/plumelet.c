@@ -22,6 +22,7 @@
 typedef struct {
   Str key, priority;
   Str *file, *path, *title;    // by language; `file`: its own, or the one for all
+  Str *section, *group;        // also: where it is in the navigation
   char *markdown, *own, *lists; // also; `own`: that file is for it alone; `lists`: it has a list of other pages
   int hidden, general;         // `general`: there is a file for all languages
 } Page;
@@ -31,7 +32,7 @@ typedef struct { Str title, path, key, date; Fields data; } Item; // of a menu, 
 
 static Str site_url, default_layout, locales[LOCALES], bases[LOCALES];
 static int locale_count, default_locale, rewrite_links = 1;
-static Json *data[LOCALES];
+static Json *data[LOCALES], *settings; // settings: site.json
 static Page *pages;
 static size_t page_count, page_room;
 static int *page_index; // by key: open addressing, 0 is empty, else its place + 1
@@ -75,6 +76,21 @@ static Str asset_text(size_t i) { // pictures are only read when a page wants on
   Str s = asset_texts.items[i];
   pthread_mutex_unlock(&asset_lock);
   return s;
+}
+
+// A page's path, where HTML or XML has an address: pages may be named as people
+// do. `&` is for the one who writes it.
+static Str address(Page *page, int l) {
+  Str path = page->path[l];
+  size_t i = 0;
+  while (i < path.n && !strchr(" \"<>%?#", path.p[i])) i++;
+  if (i == path.n) return path;
+  Buf b = {0};
+  for (i = 0; i < path.n; i++) {
+    if (strchr(" \"<>%?#", path.p[i])) add(&b, text("%%%02X", path.p[i]));
+    else add_char(&b, path.p[i]);
+  }
+  return as_str(b);
 }
 
 // ---- On all processors
@@ -164,9 +180,10 @@ static Page *find_page(Str key) {
 }
 static Page new_page(Str key) {
   size_t n = locale_count;
-  Str *texts = alloc(3 * n * sizeof(Str) + 3 * n);
-  char *flags = (char *)(texts + 3 * n);
+  Str *texts = alloc(5 * n * sizeof(Str) + 3 * n);
+  char *flags = (char *)(texts + 5 * n);
   return (Page){.key = key, .hidden = 1, .file = texts, .path = texts + n, .title = texts + 2 * n,
+                .section = texts + 3 * n, .group = texts + 4 * n,
                 .markdown = flags, .own = flags + n, .lists = flags + 2 * n};
 }
 static void room_for_pages(size_t count) {
@@ -187,26 +204,55 @@ static Page *page_with(Str key) {
   return &pages[page_count - 1];
 }
 
-static void load_pages(Json *config) {
-  Json *routes = get(config, S("routes"));
+// Images and documents may be next to the pages. Only what is surely meant to be
+// online: a draft or a copy that an editor left there is not.
+static List beside_pages;
+static int is_shown_beside(Str file) {
+  static const char *const kinds[] = {"png", "jpg", "jpeg", "webp", "avif", "gif", "svg", "pdf", "csv", "zip", "mp3", "mp4", "webm", "docx", "xlsx", "pptx", "odt", "ods", "odp"};
+  const char *slash = memrchr(file.p, '/', file.n), *dot = memrchr(file.p, '.', file.n);
+  if (!dot || dot < slash || (slash ? slash[1] : *file.p) == '.') return 0;
+  Str kind = from(file, dot + 1 - file.p);
+  for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++) if (kind.n == strlen(kinds[i]) && !strncasecmp(kind.p, kinds[i], kind.n)) return 1;
+  return 0;
+}
+
+// `sections`: those around these routes, which are of two levels
+static void load_routes(Json *routes, Json *sections[2], int depth) {
   for (Json *r = routes ? routes->child : NULL; r; r = r->next) {
-    Json *path = get(r, S("path"));
+    Json *path = get(r, S("path")), *inside = get(r, S("pages"));
+    if (inside) {
+      if (depth == 2) fail("routes.config.json: sections are at most two levels deep");
+      sections[depth] = get(r, S("section"));
+      if (!sections[depth]) fail("routes.config.json: `pages` needs a `section`, its name");
+      load_routes(inside, sections, depth + 1);
+      continue;
+    }
     Page *page = page_with(text_for(get(r, S("key")), S("")));
     Json *priority = get(r, S("priority"));
     if (priority) page->priority = priority->text;
     page->hidden = is(get(r, S("hidden")), "true");
     for (int l = 0; l < locale_count; l++) {
       Str p = text_for(path, locales[l]);
-      if (p.n) page->path[l] = GLUE(bases[l], p);
       page->title[l] = text_for(get(r, S("title")), locales[l]);
+      if (!p.n && depth) p = GLUE(S("/"), same(page->key, S("index")) ? S("") : page->key); // where its file is
+      if (p.n) page->path[l] = GLUE(bases[l], p);
+      if (depth) page->section[l] = text_for(sections[0], locales[l]);
+      if (depth == 2) page->group[l] = text_for(sections[1], locales[l]);
     }
   }
+}
+
+static void load_pages(Json *config) {
+  load_routes(get(config, S("routes")), (Json *[2]){0}, 0);
   List files = many_files_in("src/pages");
   room_for_pages(page_count + files.count);
   for (size_t i = 0; i < files.count; i++) {
     Str key = files.items[i];
     int markdown = ends(key, S(".md")), own = -1;
-    if (!markdown && !ends(key, S(".html"))) continue;
+    if (!markdown && !ends(key, S(".html"))) {
+      if (is_shown_beside(key)) push(&beside_pages, key);
+      continue;
+    }
     key.n -= markdown ? 3 : 5;
     for (int l = 0; l < locale_count && own < 0; l++) {
       if (key.n > locales[l].n && ends(key, locales[l]) && key.p[key.n - locales[l].n - 1] == '.') own = l;
@@ -263,6 +309,13 @@ static Str field(Fields *fields, Str name) {
   return (Str){0};
 }
 
+static void add_field(Fields *fields, Str name, Str value) {
+  if (fields->count == fields->room) {
+    fields->items = realloc(fields->items, (fields->room = fields->room * 2 + 8) * sizeof(Field));
+  }
+  fields->items[fields->count++] = (Field){name, value};
+}
+
 // Returns where the text begins
 static size_t read_fields(Str source, Fields *fields, Str file) {
   fields->count = 0;
@@ -277,6 +330,18 @@ static size_t read_fields(Str source, Fields *fields, Str file) {
     line = trim(line);
     if (!line.n || *line.p == '#') continue;
     const char *colon = memmem(line.p, line.n, ": ", 2);
+    if (ends(line, S(":")) && !colon) { // a list: `a, b`
+      Buf list = {0};
+      for (Str rest = from(source, at); rest.n;) {
+        size_t before = rest.n;
+        Str item = trim(next_line(&rest));
+        if (!starts(item, S("- ")) || memmem(item.p, item.n, ": ", 2)) break;
+        if (list.n) add(&list, S(", "));
+        add(&list, trim(from(item, 2)));
+        at += before - rest.n;
+      }
+      if (list.n) { add_field(fields, (Str){line.p, line.n - 1}, as_str(list)); continue; }
+    }
     if (!colon) fail("src/pages/%.*s: \"%.*s\" is not `name: value`", ARG(file), ARG(line));
     Str value = trim(from(line, colon + 1 - line.p));
     if (*value.p == '"' || *value.p == '\'') {
@@ -293,10 +358,7 @@ static size_t read_fields(Str source, Fields *fields, Str file) {
         fail("src/pages/%.*s: this value is not supported: %.*s", ARG(file), ARG(value));
       }
     }
-    if (fields->count == fields->room) {
-      fields->items = realloc(fields->items, (fields->room = fields->room * 2 + 8) * sizeof(Field));
-    }
-    fields->items[fields->count++] = (Field){{line.p, colon - line.p}, value};
+    add_field(fields, (Str){line.p, colon - line.p}, value);
   }
 }
 
@@ -330,7 +392,7 @@ static void read_item(void *listed, size_t i) {
   look_at_source(page - pages, list->l, NULL);
   read_into(&b, GLUE(S("src/pages/"), page->file[list->l]).p, 1);
   unix_lines(&b);
-  Item item = {.key = page->key, .path = page->path[list->l]};
+  Item item = {.key = page->key, .path = address(page, list->l)};
   size_t at = read_fields(as_str(b), &item.data, page->file[list->l]);
   item.title = title_of(&item.data, from(as_str(b), at), page->key);
   item.date = field(&item.data, S("date"));
@@ -381,6 +443,8 @@ static Node *read_template(Str path) {
   TemplateIn in = {as_str(b), path.p};
   return read_nodes(&in, 0, NULL);
 }
+#include "docs.h"
+
 static Node *template(const char *folder, Str name) { // of layouts and partials: read once
   static Names names;
   static Node **nodes;
@@ -435,6 +499,11 @@ static Value variable(Build *b, Var *vars, Str name) {
     if (same(rest, S("section"))) return (Value){.kind = F_SECTION};
     return (Value){.kind = F_DATA, .text = rest};
   }
+  if (same(name, S("nav"))) {
+    for (size_t i = 0; i < sizeof(NAV) / sizeof(*NAV); i++) if (same(rest, str(NAV[i]))) return (Value){.kind = F_NAV, .text = str(NAV[i])};
+    fail("%s: nav has no \"%.*s\"", b->file, ARG(rest));
+  }
+  if (same(name, S("toc"))) return (Value){.kind = F_TOC};
   if (same(name, S("title"))) return b->title;
   if (same(name, S("body"))) return b->body;
   if (same(name, S("locale"))) return constant(locales[b->locale]);
@@ -516,7 +585,7 @@ static Value evaluate(Build *b, Var *vars, Str source) {
   if (same(verb, S("url"))) {
     Page *page = find_page(rest);
     if (!page || !page->path[b->locale].n) fail("%s: there is no page \"%.*s\"", b->file, ARG(rest));
-    return constant(page->path[b->locale]);
+    return constant(address(page, b->locale));
   }
   if (same(verb, S("here"))) {
     Str name = rest;
@@ -631,12 +700,29 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
             Var var = {node->name, constant(locales[l]), vars};
             work_out(b, out, node->then, &var);
           }
+        } else if (same(what, S("tabs"))) { // each section, and each page that is in none
+          Str last = {0};
+          for (size_t i = 0; i < page_count; i++) {
+            Page *page = &pages[i];
+            Str section = page->section[b->locale];
+            if (page->hidden || !page->path[b->locale].n || (section.n && same(section, last))) continue;
+            last = section;
+            Item *item = alloc(sizeof(Item));
+            *item = (Item){.title = section.n ? section : page->title[b->locale], .path = address(page, b->locale), .key = page->key};
+            Var var = {node->name, {.kind = THING, .thing = item}, vars};
+            work_out(b, out, node->then, &var);
+          }
         } else if (same(what, S("menu"))) {
+          Str group = {0};
           for (size_t i = 0; i < page_count; i++) {
             Page *page = &pages[i];
             if (page->hidden || !page->path[b->locale].n) continue;
             Item *item = alloc(sizeof(Item));
-            *item = (Item){.title = page->title[b->locale], .path = page->path[b->locale], .key = page->key};
+            *item = (Item){.title = page->title[b->locale], .path = address(page, b->locale), .key = page->key};
+            add_field(&item->data, S("section"), page->section[b->locale]), add_field(&item->data, S("group"), page->group[b->locale]);
+            // The group, at the first page in it
+            add_field(&item->data, S("starts"), same(page->group[b->locale], group) ? S("") : page->group[b->locale]);
+            group = page->group[b->locale];
             Var var = {node->name, {.kind = THING, .thing = item}, vars};
             work_out(b, out, node->then, &var);
           }
@@ -648,7 +734,7 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
             work_out(b, out, node->then, &var);
           }
         } else {
-          fail("%s: {{ each }} goes through languages, menu or pages, not \"%.*s\"", b->file, ARG(what));
+          fail("%s: {{ each }} goes through languages, menu, tabs or pages, not \"%.*s\"", b->file, ARG(what));
         }
         break;
       }
@@ -667,7 +753,7 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
 }
 
 // A template of pages in this language, inside its layouts
-typedef struct { Str name; int locale, lists_pages, tried, for_templates; Program program; struct Plan *plan; } Worked;
+typedef struct { Str name; int locale, lists_pages, tried, for_templates, has_toc; Program program; struct Plan *plan; } Worked;
 static struct Plan *make_plan(Program *program, int l);
 static Program with_layouts(Str layout, int l, Program *inner, Value title, int *lists_pages, int depth, int *tries) {
   Program program = {0};
@@ -708,6 +794,7 @@ static Worked *layout_for(Str name, int l, int for_templates) {
     found->program = with_layouts(found->name, l, NULL, (Value){.kind = F_TITLE}, &found->lists_pages, 1, for_templates ? &differs : NULL);
     if (for_templates) found->for_templates = !differs && fits_templates(&found->program);
     else found->plan = make_plan(&found->program, l);
+    for (size_t i = 0; i < found->program.count; i++) found->has_toc |= found->program.ops[i].a.kind == F_TOC || found->program.ops[i].b.kind == F_TOC;
     layouts = realloc(layouts, (layout_count + 1) * sizeof(*layouts));
     layouts[layout_count++] = found;
   }
@@ -728,7 +815,7 @@ typedef struct {
 } Text;
 
 typedef struct {
-  Buf source, html, small, title, body;
+  Buf source, noted, html, small, title, body, toc;
   Text text;
   List links; // to check: the path, the link as written, the page that has it
   Fields fields;
@@ -736,7 +823,7 @@ typedef struct {
   Worked *layout[LOCALES], *outer[LOCALES]; // the last one; and of a template
   int made, same, planned, makes_extras;
 } Worker;
-typedef struct { Page *page; int l; Str title, body; Fields *fields; } Now;
+typedef struct { Page *page; int l; Str title, body, toc; Fields *fields; } Now;
 
 static void put(Buf *out, Value *v, Now *now, int raw) {
   Str s = v->text;
@@ -751,8 +838,10 @@ static void put(Buf *out, Value *v, Now *now, int raw) {
     case F_TITLE: s = now->title; break;
     case F_BODY: s = now->body; break;
     case F_KEY: s = now->page->key; break;
-    case F_PATH: s = now->page->path[now->l]; break;
-    case F_HERE: s = now->page->path[v->locale]; break;
+    case F_PATH: s = address(now->page, now->l); break;
+    case F_HERE: s = address(now->page, v->locale); break;
+    case F_TOC: s = now->toc; break;
+    case F_NAV: s = nav_value(v->text, now->page, now->l); break;
     case F_DATA: s = field(now->fields, v->text); break;
     case F_SECTION: {
       s = now->page->key;
@@ -873,13 +962,18 @@ static void put_link(Buf *out, Str link, Page *page, int l, int is_href) {
       add(out, from(link, end));
       return;
     }
-    Str name = decoded(key); // "my%20page" is "my page.md"
+    Str name = decoded(key); // "my%20page" is "my page.md", and so is "my%20page/"
+    if (ends(name, S("/"))) name.n--;
     to = same(name, key) ? NULL : find_page(joined(*link.p == '/' ? S("") : folder, name));
     if (to && to->path[l].n) {
       add_path(out, to->path[l]);
       add(out, from(link, end));
       return;
     }
+  }
+  if (beside_pages.count) {
+    int at = found_in(&asset_names, GLUE(S("/pages/"), joined(*link.p == '/' ? S("") : folder, decoded(path))));
+    if (at >= 0) { add_path(out, asset_paths.items[at]), add(out, from(link, end)); return; }
   }
   add(out, base);
   add_char(out, '/');
@@ -1003,7 +1097,7 @@ static void make_page(Worker *w, Page *page) {
         if (!same(read, page->file[l])) read = page->file[l], read_page(w, page, l);
         parsed = read;
         source = as_str(w->source);
-        source = from(source, read_fields(source, &w->fields, read));
+        source = with_notes(from(source, read_fields(source, &w->fields, read)), &w->noted);
         if (source.n && source.p[source.n - 1] != '\n') ((char *)source.p)[source.n++] = '\n';
         convert(w, source);
       }
@@ -1015,6 +1109,11 @@ static void make_page(Worker *w, Page *page) {
       program = &worked->program;
       plan = worked->plan;
       page->lists[l] = worked->lists_pages;
+      if (worked->has_toc || makes_search) {
+        Str body = w->text.is_ready ? as_str(w->text.html) : plain_html(w, source);
+        if (worked->has_toc) make_toc(body, &w->toc), now.toc = as_str(w->toc);
+        if (makes_search) make_search_line(page, l, now.title, body);
+      }
     } else {
       Build b = {.locale = l, .file = input, .title = constant(page->key), .body = constant(S(""))};
       if (!same(template, page->file[l])) nodes = read_template(str(input)), template = page->file[l];
@@ -1086,7 +1185,14 @@ static void shared_folder(const char *folder) {
   List list = files_in(folder);
   for (size_t i = 0; i < list.count; i++) shared(GLUE(str(folder), S("/"), list.items[i]).p);
 }
-static List asset_files; static Look *asset_looks;
+static List asset_files; static Look *asset_looks, *beside_looks;
+static void shared_beside_pages(void) {
+  beside_looks = look_at_all(S("src/pages/"), &beside_pages);
+  for (size_t i = 0; i < beside_pages.count; i++) {
+    mix(&shared_stamp, hash(beside_pages.items[i]) ^ beside_looks[i].stamp);
+    if (beside_looks[i].time > shared_time) shared_time = beside_looks[i].time;
+  }
+}
 static void shared_assets(void) { // images and the like; stylesheets, scripts and Markdown also for asset_stamp
   asset_files = files_in("src/assets"), asset_looks = look_at_all(S("src/assets/"), &asset_files);
   for (size_t i = 0; i < asset_files.count; i++) {
@@ -1305,6 +1411,7 @@ static void write_manifest(void) { // as the plugin's: images without their fold
   add(&b, S("{"));
   for (size_t i = 0; i < asset_names.list.count; i++) {
     Str name = asset_names.list.items[i], images = S("/assets/images/");
+    if (!starts(name, S("/assets/"))) continue;
     if (starts(name, images) && memchr(name.p + images.n, '/', name.n - images.n)) continue;
     add(&b, b.n > 1 ? S(",\n  ") : S("\n  "));
     add_json_text(&b, asset_names.list.items[i]), add(&b, S(": ")), add_json_text(&b, asset_paths.items[i]);
@@ -1350,8 +1457,10 @@ static int build(void) { // returns what the program does
   shared_folder("src/partials");
   shared_assets();
   load_pages(config);
+  shared_beside_pages();
   index_paths();
   compare_with_last();
+  prepare_search();
   copy_public();
   make_assets();
   write_manifest();
@@ -1369,6 +1478,7 @@ static int build(void) { // returns what the program does
     made += workers[i].made;
     unchanged += workers[i].same;
   }
+  if (makes_search && (made || state_changed)) write_search();
   int problems = report(workers, threads);
   if (all_mistaken) shared_stamp = 0;
   if (made || state_changed || problems) write_file(STATE, page_list()), unlink(UNFINISHED);
