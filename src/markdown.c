@@ -581,6 +581,7 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
         if (*close != ']' || close == p + 1 || memchr(p, '\\', close - p)) return UNSURE;
         if (close[1] != '(') { // no link, unless there is an address for that name
           if (has_defines(m) || close[1] == '[' || close == p + 2) return UNSURE; // `[x]`: a task
+          if (memchr(p, '`', close - p)) return UNSURE; // that `]` may be in code, and not the end
           *o++ = c;
           p++;
           break;
