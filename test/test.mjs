@@ -369,6 +369,52 @@ test("the template language", () => {
   );
 });
 
+test("links to a .md file lead to its page, whatever its name", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/index.md":
+      "[a](Build%20%26%20deploy.md#x) [b](<Build & deploy.md>) [c](docs/How%3F.md) [d](/docs/How%3F.md) [e](gone.md)",
+    "src/pages/Build & deploy.md": "text",
+    "src/pages/docs/How?.md": "[up](../Build%20&%20deploy.md)",
+  });
+  const { out } = build(dir);
+  assert.match(out, /2 problems found:[^]*gone.html/);
+  const hrefs = (html) => [...html.matchAll(/href="([^"]*)"/g)].map(([, href]) => href);
+  assert.deepEqual(hrefs(page("en/index.html")), [
+    "/en/Build%20&amp;%20deploy#x",
+    "/en/Build%20&amp;%20deploy",
+    "/en/docs/How%3F",
+    "/en/docs/How%3F",
+    "/en/gone.html",
+  ]);
+  assert.deepEqual(hrefs(page("en/docs/How?.html")), ["/en/Build%20&amp;%20deploy"]);
+  assert.match(page("sitemap-en.xml"), /\/en\/Build%20&amp;%20deploy</);
+});
+
+test("images in Markdown are the ones with a hash, each from its own folder", () => {
+  const { dir, page } = site({
+    "src/layouts/main.html": '<img src="{{ asset /assets/images/one.svg }}">{{ raw body }}',
+    "src/pages/index.md":
+      "![a](/assets/images/a%20b/image.svg) ![c](/assets/images/c/image.svg#x) ![o](/assets/images/one.svg)",
+    "src/assets/images/a b/image.svg": "<svg>1</svg>",
+    "src/assets/images/c/image.svg": "<svg>2</svg>",
+    "src/assets/images/one.svg": "<svg>3</svg>",
+  });
+  build(dir);
+  const [top, a, c, one] = [...page("en/index.html").matchAll(/src="([^"]*)"/g)].map(
+    ([, src]) => src,
+  );
+  assert.equal(page(a.slice(1)), "<svg>1</svg>");
+  assert.match(c, /\.[0-9a-f]{8}\.svg#x$/);
+  assert.equal(page(c.slice(1, -2)), "<svg>2</svg>");
+  assert.equal(one, top);
+  writeFileSync(join(dir, "src/assets/images/c/image.svg"), "<svg>new</svg>");
+  build(dir);
+  assert.match(page("en/index.html"), /image/);
+  const again = [...page("en/index.html").matchAll(/src="([^"#]*)/g)].map(([, src]) => src);
+  assert.equal(page(again[2].slice(1)), "<svg>new</svg>");
+});
+
 test("only pages with a link to nothing are made again, until it leads somewhere", () => {
   const { dir, edit } = site({
     "src/layouts/main.html": "{{ raw body }}",

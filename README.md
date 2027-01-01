@@ -70,7 +70,7 @@ Other compilers and flags (Clang, `-march=native`, profile-guided) changed 10% a
 
 ## Images
 
-What is in `src/assets/images` gets its hash in its name. PNG and JPEG also get smaller, and a WebP version: `{{ asset /assets/images/photo.webp }}`. That takes 0.1 to 3 s for each photo, so it is done once: `.plumelet/cache` keeps the results. On CI, keep that folder between builds.
+What is in `src/assets/images` gets its hash in its name. PNG and JPEG also get smaller, and a WebP version: `{{ asset /assets/images/photo.webp }}`. In Markdown it is `![Photo](/assets/images/photo.webp)`, with the image's folder when there is one. That takes 0.1 to 3 s for each photo, so it is done once: `.plumelet/cache` keeps the results. On CI, keep that folder between builds.
 
 On 29 test photos, next to sharp as the plugin uses it:
 
