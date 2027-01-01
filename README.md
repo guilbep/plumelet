@@ -1,6 +1,6 @@
 # Plumelet
 
-Makes a website from Markdown and templates, in several languages. It is one program of 2.5 MB, in C with some assembly: no Node, no packages. It makes the same site as [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic), 15 to 25 times faster.
+Makes a website from Markdown and templates, in several languages. It is one program of 2.5 MB, in C with some assembly: no Node, no packages. It makes the same site as [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic), 14 to 26 times faster.
 
 On Linux (`linux-x64`, `linux-arm64`) or a Mac with an Apple chip (`macos-arm64`), download the program. It needs nothing else:
 
