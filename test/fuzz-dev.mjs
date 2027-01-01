@@ -40,11 +40,15 @@ let count = 0;
 const text = () =>
   one([
     () => `# Title ${++count}\n\n[a](a.md) [b](/b/c)\n`,
+    () => `[f](/${file()}) ![g](/${file()}) ${++count}\n`,
     () =>
       `---\ntitle: T${++count}\ndate: 20${10 + random(80)}\nlayout: ${one(["main", "list"])}\n---\ntext\n`,
   ])();
+const file = () => `${one(["", "blog/"])}${one(["f", "g", "h"])}.${one(["pdf", "svg"])}`;
 const page = () => `${one(["", "blog/", "blog/deep/", "b/"])}${one(["a", "b", "c", "d"])}`;
 const CHANGES = {
+  // Next to pages: online when one has it
+  file: () => write(`src/pages/${file()}`, `${random(5)}`),
   page: () => write(`src/pages/${page()}.md`, text()),
   template: () =>
     write(
@@ -79,7 +83,10 @@ const CHANGES = {
     else if (fs.existsSync(b) && !fs.existsSync(a)) fs.renameSync(b, a);
   },
   layout: () =>
-    write("src/layouts/main.html", `<title>{{ title }}</title>${++count}{{ raw body }}`),
+    write(
+      "src/layouts/main.html",
+      `<title>{{ title }}</title>${++count}{{ raw body }}${random(2) ? '<img src="/f.svg">' : ""}`,
+    ),
   partial: () => write("src/partials/p.html", `p${++count}`),
   css: () => write("src/assets/css/site.css", `a { width: ${++count}px }`),
   language: () =>

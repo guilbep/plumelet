@@ -16,7 +16,7 @@
 #endif
 
 #define LOCALES 16
-#define VERSION "0.1.2"
+#define VERSION "0.1.3"
 #define THREADS 64
 
 typedef struct {
@@ -67,11 +67,12 @@ static void add_asset(Str name, Str text, Str path) { // the last of a name wins
   if (at < 0) add_name(&asset_names, name), push(&asset_texts, text), push(&asset_paths, path);
   else asset_texts.items[at] = text, asset_paths.items[at] = path;
 }
+static int read_beside(Buf *b, Str path);
 static Str asset_text(size_t i) { // pictures are only read when a page wants one inside
   pthread_mutex_lock(&asset_lock);
   if (!asset_texts.items[i].p) {
     Buf b = {0};
-    read_into(&b, text("dist%.*s", ARG(asset_paths.items[i])).p, 0);
+    if (!starts(asset_names.list.items[i], S("/pages/")) || !read_beside(&b, asset_paths.items[i])) read_into(&b, text("dist%.*s", ARG(asset_paths.items[i])).p, 0);
     asset_texts.items[i] = b.p ? as_str(b) : S("");
   }
   Str s = asset_texts.items[i];
@@ -1076,7 +1077,7 @@ static void rewrite(Worker *w, Page *page, int l) {
 // While pages are made there is no STATE: if the build stops half way, the next
 // one makes them all. It has to know what was made, to delete what goes: that is
 // in UNFINISHED then.
-static void drop_state(void), make_extras(void);
+static void drop_state(void), make_extras(void), find_linked(Str output, Str html);
 #include "plan.h"
 static void read_page(Worker *w, Page *page, int l) {
   const char *input = GLUE(S("src/pages/"), page->file[l]).p;
@@ -1172,6 +1173,7 @@ static void make_page(Worker *w, Page *page) {
     if (ready) w->planned++;
 #endif
     write_file(output.p, as_str(w->small));
+    find_linked(output, as_str(w->small));
   }
 }
 
@@ -1241,6 +1243,15 @@ static void shared_program(void) { // another one may make other pages
 static void drop_state(void) { rename(STATE, UNFINISHED); }
 
 #include "pictures.h"
+#include "linked.h"
+static int read_beside(Buf *b, Str path) {
+  for (size_t i = 0; i < picture_count; i++) {
+    Picture *p = &pictures[i];
+    if (!same(p->path, path) && !(p->webp.n && same(p->webp, path))) continue;
+    return read_picture(p, !same(p->path, path), b), 1;
+  }
+  return 0;
+}
 
 // Without reading it into memory, when the system can: videos are large
 static void copy_file(const char *source, const char *copy) {
@@ -1421,6 +1432,7 @@ static void make_assets(void) {
   else make_css(), copy_assets("js", "js");
   size_t images = asset_names.list.count;
   make_images(processors());
+  if (beside_pages.count && !make_all && !remake && !modified(LINKED)) remake = state_changed = 1, drop_state();
   size_t after = asset_names.list.count;
   if (known) add_known();
   else copy_assets("markdown", "markdown"), keep_assets(images, after);
@@ -1502,6 +1514,7 @@ static int build(void) { // returns what the program does
     unchanged += workers[i].same;
   }
   if (makes_search && (made || state_changed)) write_search();
+  publish_linked();
   int problems = report(workers, threads);
   if (all_mistaken) shared_stamp = 0;
   if (made || state_changed || problems) write_file(STATE, page_list()), unlink(UNFINISHED);
