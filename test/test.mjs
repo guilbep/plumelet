@@ -2,7 +2,10 @@
 // makes, and rebuilds what it has to.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -427,6 +430,67 @@ test("the README's way from Eta", () => {
     edit({ "src/pages/z.html": template });
     assert.match(build(dir).out, message);
   }
+});
+
+test("install.sh puts the program in a folder, and refuses another one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "plumelet-install-"));
+  const name = `${process.platform === "darwin" ? "macos" : "linux"}-${process.arch}`;
+  const file = `plumelet-${name}.tar.gz`;
+  mkdirSync(join(dir, "release"));
+  copyFileSync(program, join(dir, "plumelet"));
+  chmodSync(join(dir, "plumelet"), 0o755);
+  spawnSync("tar", ["czf", join("release", file), "plumelet"], { cwd: dir });
+  const sum = createHash("sha256")
+    .update(readFileSync(join(dir, "release", file)))
+    .digest("hex");
+  const install = (sums) => {
+    writeFileSync(join(dir, "release/SHA256SUMS"), sums);
+    const { status, stdout, stderr } = spawnSync(
+      "sh",
+      [fileURLToPath(new URL("../install.sh", import.meta.url))],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: dir,
+          SHELL: "/bin/zsh",
+          PLUMELET_FROM: `file://${dir}/release`,
+        },
+      },
+    );
+    return { status, out: stdout + stderr };
+  };
+  const other = install(`${"0".repeat(64)}  ${file}\n`);
+  assert.equal(other.status, 1);
+  assert.match(other.out, /not what was released/);
+  assert.ok(!existsSync(join(dir, ".local")));
+  assert.equal(install("").status, 1);
+  for (let i = 0; i < 2; i++) {
+    const { status, out } = install(`${sum}  ${file}\n`);
+    assert.equal(status, 0, out);
+    assert.match(out, /^Plumelet [\d.]+ is in .*[^]*~\/\.zshrc/);
+  }
+  const installed = spawnSync(join(dir, ".local/bin/plumelet"), ["--version"], {
+    encoding: "utf8",
+  });
+  assert.match(installed.stdout, /^\d+\.\d+\.\d+\n$/);
+  assert.deepEqual(readdirSync(join(dir, ".local/bin")), ["plumelet"]);
+  rmSync(dir, { recursive: true });
+});
+
+test("the formula for Homebrew is as its script writes it", () => {
+  const formula = readFileSync(join(root, "Formula/plumelet.rb"), "utf8");
+  const dir = mkdtempSync(join(tmpdir(), "plumelet-formula-"));
+  const files = [...formula.matchAll(/(plumelet-[\w-]+\.tar\.gz)"\n *sha256 "(\w{64})"/g)];
+  assert.equal(files.length, 3);
+  writeFileSync(join(dir, "sums"), files.map(([, name, sum]) => `${sum}  ${name}\n`).join(""));
+  const version = /^ {2}version "(.*)"$/m.exec(formula)[1];
+  const { stdout } = spawnSync("sh", ["Formula/formula.sh", version, join(dir, "sums")], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.equal(stdout, formula);
+  rmSync(dir, { recursive: true });
 });
 
 test("line ends of Windows", () => {
