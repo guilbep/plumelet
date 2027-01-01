@@ -1,6 +1,6 @@
 # Plumelet
 
-Makes a website from Markdown and templates, in several languages. It is one program of 2 MB, in C with some assembly: no Node, no packages. It makes the same site as [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic), some 20 times faster.
+Makes a website from Markdown and templates, in several languages. It is one program of 2.5 MB, in C with some assembly: no Node, no packages. It makes the same site as [vite-ssr-i18n-basic](https://github.com/guilbep/vite-ssr-i18n-basic), 14 to 26 times faster.
 
 On Linux (`linux-x64`, `linux-arm64`) or a Mac with an Apple chip (`macos-arm64`), download the program. It needs nothing else:
 
@@ -22,16 +22,17 @@ In `dev`, a change to a stylesheet shows in 3 to 15 ms, without loading the page
 
 ## Speed
 
-2,000 pages, 4 cores of a 2.3 GHz Xeon, whole process, the best of 5 runs, in ms:
+[![Build times of Plumelet, vite-ssr-i18n-basic, Hugo, Eleventy, Astro, VitePress and Zensical](https://github.com/guilbep/plumelet/raw/benchmarks/results.svg)](https://github.com/guilbep/plumelet/tree/benchmarks)
 
-| | First build | One page edited | Nothing changed |
-| - | - | - | - |
-| Hugo 0.172.1 | 706 | 710 | 884 |
-| Plugin 4.2.0, its build command, `incremental` | 407 | 206 | 120 |
-| This, without assembly | 17.9 | 4.7 | 4.7 |
-| This | 17.5 | 5.2 | 4.4 |
+Measured [every week](.github/workflows/benchmark.yml) with the latest version of each tool, the best of 3 runs of the whole process. Half of the pages are in English and half in French, all different, in a plain layout without syntax highlighting. It is not the same job for each:
 
-Starting any program takes 1.6 ms of that, and the disk most of the rest: a program that only creates 2,000 files of this size needs 7.6 ms. So with all four cores the assembly hardly shows in the whole; it does in the processor's time below. `node test/bench.mjs` measures the last three, and the Markdown converters alone:
+- VitePress also makes a client-side app, and Zensical a full documentation theme, with a search index and a menu of all pages on each page.
+- Plumelet and vite-ssr-i18n-basic also minify the HTML and write sitemaps, which the others were not asked to.
+- "Its fastest" is vite-ssr-i18n-basic with its own build command and `incremental`.
+
+On your machine: `./build.sh && node bench/compare.mjs <folder>`.
+
+Starting any program takes 1.6 ms of that, and the disk most of the rest: a program that only creates 2,000 files of this size needs 7.6 ms. So with all four cores the assembly hardly shows in the whole; it does in the processor's time below. `node test/bench.mjs` measures Plumelet with its assembly and without, the plugin, and the Markdown converters alone:
 
 | One core, 2,002 files | ms | MB/s |
 | - | - | - |
