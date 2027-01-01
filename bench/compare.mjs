@@ -104,10 +104,11 @@ const tools = {
   },
   Blades: {
     install: () => {
-      const index = "https://index.crates.io/bl/ad/blades";
-      const versions = download(index).toString().trim().split("\n").map(JSON.parse);
-      const { vers } = versions.findLast(({ yanked, vers }) => !yanked && !vers.includes("-"));
-      const args = ["install", "-q", "blades", "--version", vers, "--locked", "--root", programs];
+      const { versions } = JSON.parse(download("https://crates.io/api/v1/crates/blades"));
+      const { num } = versions.find(
+        (v) => !v.yanked && !v.num.includes("-") && new Date(v.created_at).toISOString() < before,
+      );
+      const args = ["install", "-q", "blades", "--version", num, "--locked", "--root", programs];
       if (!existsSync(join(programs, "bin/blades"))) execFileSync("cargo", args, quiet);
     },
     version: () => execFileSync(join(programs, "bin/blades"), ["version"], { encoding: "utf8" }),
@@ -324,7 +325,9 @@ export default {
 const programs = join(root, "programs");
 mkdirSync(join(programs, "bin"), { recursive: true });
 const download = (url) =>
-  execFileSync("curl", ["-fsSL", "--retry", "3", url], { maxBuffer: 1 << 28 });
+  execFileSync("curl", ["-fsSL", "--retry", "3", "-A", "plumelet-bench", url], {
+    maxBuffer: 1 << 28,
+  });
 const quiet = { stdio: ["ignore", "ignore", "inherit"] };
 const names = Object.keys(tools).filter((name) => only.length === 0 || only.includes(name));
 
