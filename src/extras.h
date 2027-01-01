@@ -111,7 +111,7 @@ static Str translation(int l, const char *key, const char *second, Str otherwise
 static void make_own(const char *source, const char *output, Page *page, int l, Str title, Fields *fields) {
   Program program = {0};
   Build b = {.locale = l, .file = "a built-in page", .title = {.kind = F_TITLE}, .body = constant(S(""))};
-  TemplateIn in = {str(source), "a built-in page"};
+  TemplateIn in = {str(source), "a built-in page", source};
   work_out(&b, &program, read_nodes(&in, 0, NULL), NULL);
   Buf html = {0};
   run(&program, &(Now){.page = page, .l = l, .title = title, .fields = fields}, &html);

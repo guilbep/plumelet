@@ -19,6 +19,7 @@
 // depends on the page. A page is then a few copies.
 #pragma once
 #include "base.h"
+#include "eta.h"
 
 typedef enum { TEXT, PUT, IF, EACH, INCLUDE, LAYOUT, TITLE_IS } NodeType;
 typedef struct Node {
@@ -45,7 +46,7 @@ typedef struct Var { Str name; Value value; struct Var *up; } Var;
 
 // ---- Reading
 
-typedef struct { Str rest; const char *file; } TemplateIn;
+typedef struct { Str rest; const char *file, *start; } TemplateIn;
 
 static Str word(Str *s) { // the next word; quotes hold one together
   *s = trim(*s);
@@ -65,7 +66,7 @@ static Node *read_nodes(TemplateIn *in, int inside, Str *end) {
     const char *open = in->rest.n ? memmem(in->rest.p, in->rest.n, "{{", 2) : NULL;
     Str before = {in->rest.p, open ? (size_t)(open - in->rest.p) : in->rest.n};
     const char *eta = before.n ? memmem(before.p, before.n, "<%", 2) : NULL; // or it would be online, as text
-    if (eta) fail("%s: \"%.*s\" is Eta, which is not run here: see \"Coming from Eta\" in the README", in->file, (int)strcspn(text("%.*s", (int)(before.p + before.n - eta < 30 ? before.p + before.n - eta : 30), eta).p, "\n"), eta);
+    if (eta) fail_for_eta(in->file, in->start, from(in->rest, eta - in->rest.p));
     if (before.n) {
       Node *node = *last = alloc(sizeof(Node));
       node->text = before;

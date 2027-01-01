@@ -328,6 +328,74 @@ test("of the files next to pages, only those that a page has go online", () => {
   assert.deepEqual(online(), ["logo.svg", "t.csv"]);
 });
 
+test("what is left of Eta gets what to write instead", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const pairs = [
+    ...[...readme.matchAll(/^\| (`<%[^|]*`) \| (`.*`) \|$/gm)].flatMap(([, eta, now]) => {
+      const tags = [...eta.matchAll(/<%.*?%>/g)].map(String);
+      const nows = [...now.matchAll(/{{.*?}}/g)].map(String);
+      return tags.map((tag, i) => [tag, nows[i].replace("who='<b>Ann</b>'", "name='…'")]);
+    }),
+    ...[...readme.matchAll(/^ {2}line \d+: (<%.*%>) {2}-> {2}(.*)$/gm)].map((m) => m.slice(1)),
+    ["<%= getRouteUrl('about') %>", "{{ url about }}"],
+    ["<%= absoluteUrl(getLocalizedUrl(currentPage, l), siteUrl) %>", "{{ full here l }}"],
+    ["<%= getLocalizedUrl(currentPage, defaultLocale) %>", "{{ here default }}"],
+    ["<%~ inline_asset('/assets/styles/main.css') %>", "{{ raw inline /assets/styles/main.css }}"],
+    ["<%= rtl ? 'rtl' : 'ltr' %>", "{{ direction }}"],
+    ["<%= t('a.b') || 'Site' %>", "{{ t a.b }}"],
+    ["<%= post.frontmatter.date ?? '' %>", "{{ post.date }}"],
+    ["<% for (const l of alternates) { %>", "{{ each l in languages }}"],
+    ["<% if (post.frontmatter.draft) { %>", "{{ if post.draft }}"],
+    ["<% if (a !== b) { %>", "{{ if a != b }}"],
+    ["<% for (const item of navItems) { %>", "{{ each item in menu }}"],
+    ["<% if (!isCurrentLocale(l)) { %>", "{{ if l != locale }}"],
+    ["<%= t('names.' + l) %>", "{{ t names.[l] }}"],
+    [
+      "<%~ body.replace('<!-- a -->', () => include('/partials/a')) %>",
+      "{{ body with a at '<!-- a -->' }}",
+    ],
+    ["<%= themeColor || '#fff' %>", "?"],
+    ["<% if (a && b) { %>", "?"],
+    ["<% for (const post of pagesIn('blog').filter(Boolean)) { %>", "?"],
+    ["<%= `a${b}` %>", "?"],
+    ["<%~ JSON.stringify(locales) %>", "?"],
+    ["<% %>", "?"],
+    ["<%= %>", "?"],
+  ];
+  assert.ok(pairs.length > 28);
+  for (let at = 0; at < pairs.length; at += 20) {
+    const part = pairs.slice(at, at + 20);
+    const { dir } = site({ "src/pages/z.html": part.map(([eta]) => eta).join("\n") });
+    const { status, out } = build(dir);
+    assert.equal(status, 1);
+    const lines = out.split("\n").filter((line) => line.startsWith("  line"));
+    assert.deepEqual(
+      lines,
+      part.map(([eta, now], i) => `  line ${i + 1}: ${eta}  ->  ${now}`),
+    );
+  }
+  const { dir, edit } = site({ "src/pages/old.eta": "x", "src/pages/a.md": "a\n" });
+  assert.match(build(dir).out, /^src\/pages\/old.eta is not made: rename/m);
+  rmSync(join(dir, "src/layouts/main.html"), { force: true });
+  edit({ "src/layouts/main.eta": "x" });
+  assert.match(build(dir).out, /there is no src\/layouts\/main.html, but there is .*main.eta/);
+  for (const broken of [
+    "<%",
+    "<%=",
+    "<% t(",
+    "<%~ t('é".padEnd(99, "é"),
+    "<% for (const",
+    "<%= t('",
+    "<% if (",
+  ]) {
+    edit({ "src/layouts/main.html": broken });
+    const { status, out } = build(dir);
+    assert.equal(status, 1, out);
+    assert.match(out, /main.html is for Eta/);
+    assert.ok(!out.includes("\ufffd"));
+  }
+});
+
 test("the README's way from Eta", () => {
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
   const section = readme.split("### Coming from Eta\n")[1].split("\n## ")[0];
@@ -352,7 +420,7 @@ test("the README's way from Eta", () => {
   assert.match(page("fr/b.html"), /HEAD[^]*Accueil[^]*De <b>Ann<\/b>[^]*<li>Bo &amp; Co<\/li>/);
   assert.match(page("en/blog/a.html"), /\[red\]/);
   for (const [template, message] of [
-    ["<p><%= title %></p>", /z.html: "<%= title %><\/p>" is Eta.*README/],
+    ["<p><%= title %></p>", /z.html is for Eta[^]*line 1: <%= title %> {2}-> {2}{{ title }}\n/],
     ["{{ title.toUpperCase() }}", /there is no "title.toUpperCase/],
     ["{{ each l in languages }}{{ l.name }}{{ end }}", /l is a text, and has no "name"/],
   ]) {
