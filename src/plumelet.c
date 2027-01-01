@@ -219,6 +219,23 @@ static Str output_of(Page *page, int l) {
   return GLUE(S("dist/"), p, ends(p, S(".html")) ? S("") : S(".html"));
 }
 
+// What the source of a page is like: looked at once in a build, and before it is
+// read, by whatever comes first. Otherwise a file that is saved in between would
+// have its new stamp next to what was read before, and stay like that.
+static Look *sources; // by page and language; of a shared file, at the first one that has it
+static Look look_at_source(size_t i, int l) {
+  static pthread_mutex_t locks[16] = {[0 ... 15] = PTHREAD_MUTEX_INITIALIZER};
+  Page *page = &pages[i];
+  int first = 0;
+  while (!same(page->file[first], page->file[l])) first++;
+  Look *look = &sources[i * locale_count + first];
+  pthread_mutex_lock(&locks[i % 16]);
+  if (!look->stamp) *look = look_at(GLUE(S("src/pages/"), page->file[l]).p);
+  Look found = *look;
+  pthread_mutex_unlock(&locks[i % 16]);
+  return found;
+}
+
 // ---- Frontmatter: `name: value`, one on each line
 
 static Str field(Fields *fields, Str name) {
@@ -290,6 +307,7 @@ static void read_item(void *listed, size_t i) {
   Listed *list = listed;
   Page *page = list->pages[i];
   Buf b = {0};
+  look_at_source(page - pages, list->l);
   read_into(&b, GLUE(S("src/pages/"), page->file[list->l]).p, 1);
   unix_lines(&b);
   Item item = {.key = page->key, .path = page->path[list->l]};
@@ -913,7 +931,9 @@ static void make_page(Worker *w, Page *page) {
     int64_t newest = language_time[l] > shared_time ? language_time[l] : shared_time;
     if (page->lists[l] && newest_page > newest) newest = newest_page;
     int is_known = stamps_before[at] && as_before(S("src/pages/"), page->file[l]);
-    stamps[at] = is_known ? stamps_before[at] : stamp_of(input, &newest);
+    Look look = is_known ? (Look){.stamp = stamps_before[at]} : look_at_source(page - pages, l);
+    stamps[at] = look.stamp;
+    if (look.time > newest) newest = look.time;
     if (!remake && !remake_language[l] && stamps[at] == stamps_before[at] && !(page->lists[l] && listed_changed) &&
         (is_known || modified(output.p) > newest)) { w->same++; continue; } // at the same instant: it may be older
     if (!w->made) drop_state();

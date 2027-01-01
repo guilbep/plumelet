@@ -14,9 +14,16 @@ const site = join(work, "site"),
 const random = (n) => Math.floor(Math.random() * n);
 const one = (list) => list[random(list.length)];
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const pause = (ms) => {
+  for (const end = performance.now() + ms; performance.now() < end;);
+};
 const write = (path, text) => {
   fs.mkdirSync(dirname(join(site, path)), { recursive: true });
-  fs.writeFileSync(join(site, path), text);
+  // Some save in two steps, and a build may come in between
+  const file = fs.openSync(join(site, path), "w");
+  if (!random(3)) pause(Math.random() * 4);
+  fs.writeSync(file, text);
+  fs.closeSync(file);
 };
 const all = (dir) =>
   fs
@@ -95,8 +102,13 @@ const CHANGES = {
   },
   // Made again with the next change
   output: () => fs.rmSync(join(site, "dist", one(all(join(site, "dist"))))),
-  outputs: () =>
-    fs.rmSync(join(site, "dist/en/blog"), { recursive: true, force: true, maxRetries: 9 }),
+  outputs: () => {
+    try {
+      fs.rmSync(join(site, "dist/en/blog"), { recursive: true, force: true });
+    } catch (error) {
+      if (error.code !== "ENOTEMPTY") throw error; // a build put something there meanwhile
+    }
+  },
   anotherBuild: () => spawnSync(program, [site]),
 };
 
