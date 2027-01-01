@@ -2,11 +2,16 @@
 //
 //   ./build.sh && node bench/compare.mjs <folder> [files] [tool…]
 //
-// Installs the tools in <folder> (needs npm and python3): the latest versions
-// that are at least a week old. The results also go to <folder>/results.json. The
-// site has [files] Markdown pages in English and as many in French, all
-// different, in a plain layout with links to both languages. Syntax
-// highlighting is off everywhere. "First" starts without output or cache;
+// Installs the tools in <folder> (needs npm, python3, git and cargo): the latest
+// versions that are at least a week old. The results also go to
+// <folder>/results.json. There are two sites, in the same plain layout:
+//
+// - [files] Markdown pages in English and as many in French, all different and
+//   with a bit of everything, and links to both languages
+// - the 4,000 posts of https://github.com/zachleat/bench-framework-markdown, all
+//   paragraphs, in English, without those links. Not for the tools that need minutes for it.
+//
+// Syntax highlighting is off everywhere: Blades always does it, but not for "text". "First" starts without output or cache;
 // "again" follows it with nothing changed; "edit" with one page changed.
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -19,10 +24,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { cpus } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const RUNS = 3;
+// The best of 3 runs, or of up to 15 while they take less than 3 seconds
+const RUNS = { least: 3, most: 15, seconds: 3 };
+const POSTS = {
+  from: "https://github.com/zachleat/bench-framework-markdown",
+  commit: "fbda1c16fdf9d06bc2a3d785207a05c5c7f3b148",
+  count: 4000,
+};
 const [folder, count = "1000", ...only] = process.argv.slice(2);
 if (!folder) throw new Error("usage: node bench/compare.mjs <folder> [files] [tool…]");
 const root = resolve(folder);
@@ -32,7 +43,7 @@ const pip = join(root, "python/bin");
 const bin = (tool, name) => join(root, tool, "node_modules/.bin", name);
 
 const words = { en: ["Page", "Some text", "Home"], fr: ["Page française", "Du texte", "Accueil"] };
-const markdown = (i, locale) => {
+const sample = (i, locale) => {
   const [title, text] = words[locale];
   const sections = Array.from(
     { length: 12 },
@@ -48,13 +59,16 @@ ${text} ${i}.${n}, **bold**, a [link](https://example.com/${i}), \`code\` and a 
 | ------ | ----- |
 | a      | ${n}  |
 
-\`\`\`js
+\`\`\`text
 const answer = ${i + n};
 \`\`\`
 `,
   );
-  return `---\ntitle: ${title} ${i}\n---\n\n# ${title} ${i}\n${sections.join("")}`;
+  return { title: `${title} ${i}`, text: `\n# ${title} ${i}\n${sections.join("")}` };
 };
+const yaml = ({ title, text }) => `---\ntitle: ${title}\n---\n${text}`;
+const toml = ({ title, text }, locale) =>
+  `+++\ntitle = ${JSON.stringify(title)}\nlocale = "${locale}"\n+++\n${text}`;
 const page = (title, body, en, fr, lang) =>
   `<!doctype html>
 <html lang="${lang}">
@@ -64,12 +78,13 @@ const page = (title, body, en, fr, lang) =>
 </html>
 `;
 
-// Each tool: `pages(i, locale)` is where its Markdown goes, `files` the rest of
-// the site, `clean` what "first" removes, and `run` the build.
+// Each tool: `pages(name, locale)` is where its Markdown goes, `files` the rest of
+// the site, `clean` what "first" removes, `run` the build, and `install` how to
+// get it, when npm or pip do not have it.
 const tools = {
   Plumelet: {
     version: () => execFileSync(plumelet, ["--version"], { encoding: "utf8" }).trim(),
-    pages: (i, l) => `src/pages/page-${i}${l === "fr" ? ".fr" : ""}.md`,
+    pages: (name, l) => `src/pages/${name}.${l}.md`,
     files: {
       "src/layouts/main.html": page(
         "{{ title }}",
@@ -87,9 +102,75 @@ const tools = {
     run: () => [plumelet],
     out: "dist",
   },
+  Blades: {
+    install: () => {
+      const index = "https://index.crates.io/bl/ad/blades";
+      const versions = download(index).toString().trim().split("\n").map(JSON.parse);
+      const { vers } = versions.findLast(({ yanked, vers }) => !yanked && !vers.includes("-"));
+      const args = ["install", "-q", "blades", "--version", vers, "--locked", "--root", programs];
+      if (!existsSync(join(programs, "bin/blades"))) execFileSync("cargo", args, quiet);
+    },
+    version: () => execFileSync(join(programs, "bin/blades"), ["version"], { encoding: "utf8" }),
+    markdown: toml,
+    pages: (name, l) => `content/${l}/${name}.md`,
+    files: {
+      "Blades.toml": `title = "Site"\nurl = "https://example.com"\nrss = false\natom = false\n`,
+      "templates/page.html": page(
+        "{{title}}",
+        "{{content}}",
+        "/en/{{slug}}.html",
+        "/fr/{{slug}}.html",
+        "{{locale}}",
+      ),
+      "templates/section.html": "<h1>Home</h1>",
+    },
+    clean: ["public", ".blades", ".bladestheme"],
+    run: () => [join(programs, "bin/blades")],
+    out: "public",
+  },
+  Zola: {
+    install: () => {
+      const from = "https://github.com/getzola/zola";
+      const tags = execFileSync("git", ["ls-remote", "--tags", "--refs", from], {
+        encoding: "utf8",
+      });
+      const versions = [...tags.matchAll(/v(\d+)\.(\d+)\.(\d+)$/gm)]
+        .map(([tag, ...parts]) => ({ tag, order: parts.reduce((all, n) => all * 1000 + +n, 0) }))
+        .sort((a, b) => b.order - a.order);
+      for (const { tag } of versions.slice(0, 5)) {
+        const url = `${from}/releases/download/${tag}/zola-${tag}-x86_64-unknown-linux-gnu.tar.gz`;
+        const headers = execFileSync("curl", ["-fsSIL", url], { encoding: "utf8" });
+        const date = /^last-modified: (.*)$/im.exec(headers)?.[1];
+        if (!date || new Date(date).toISOString() > before) continue;
+        execFileSync("tar", ["xzf", "-", "-C", join(programs, "bin"), "zola"], {
+          input: download(url),
+        });
+        return;
+      }
+      throw new Error("no version is a week old");
+    },
+    version: () =>
+      execFileSync(join(programs, "bin/zola"), ["--version"], { encoding: "utf8" }).slice(5),
+    markdown: toml,
+    pages: (name, l) => `content/${name}${l === "fr" ? ".fr" : ""}.md`,
+    files: {
+      "config.toml": `base_url = "https://example.com"\ndefault_language = "en"\n[languages.fr]\n`,
+      "templates/page.html": page(
+        "{{ page.title }}",
+        "{{ page.content | safe }}",
+        "/{{ page.slug }}/",
+        "/fr/{{ page.slug }}/",
+        "{{ lang }}",
+      ),
+      "templates/index.html": "<h1>Home</h1>",
+    },
+    clean: ["public"],
+    run: () => [join(programs, "bin/zola"), "build"],
+    out: "public",
+  },
   "vite-ssr-i18n-basic": {
     npm: ["vite-ssr-i18n-basic", "vite"],
-    pages: (i, l) => `src/pages/page-${i}${l === "fr" ? ".fr" : ""}.md`,
+    pages: (name, l) => `src/pages/${name}.${l}.md`,
     files: {
       "src/layouts/main.eta": page(
         "<%= title %>",
@@ -121,7 +202,7 @@ export default {
     out: "dist",
   },
   Hugo: {
-    pages: (i, l) => `content/page-${i}.${l}.md`,
+    pages: (name, l) => `content/${name}.${l}.md`,
     files: {
       "hugo.toml": `baseURL = "https://example.com/"
 defaultContentLanguage = "en"
@@ -155,7 +236,7 @@ codeFences = false
   },
   Eleventy: {
     npm: ["@11ty/eleventy"],
-    pages: (i, l) => `src/${l}/page-${i}.md`,
+    pages: (name, l) => `src/${l}/${name}.md`,
     files: {
       "eleventy.config.js": `export default () => ({ markdownTemplateEngine: false, dir: { input: "src", output: "out" } });`,
       "src/src.json": `{"layout":"main.liquid"}`,
@@ -175,7 +256,7 @@ codeFences = false
   },
   Astro: {
     npm: ["astro"],
-    pages: (i, l) => `content/${l}/page-${i}.md`,
+    pages: (name, l) => `content/${l}/${name}.md`,
     files: {
       "astro.config.mjs": `export default { markdown: { syntaxHighlight: false }, telemetry: false };`,
       "src/content.config.js": `import { defineCollection } from "astro:content";
@@ -201,7 +282,7 @@ ${page("{entry.data.title}", "<Content />", "EN", "FR", "LANG")
   },
   VitePress: {
     npm: ["vitepress"],
-    pages: (i, l) => `${l}/page-${i}.md`,
+    pages: (name, l) => `${l}/${name}.md`,
     files: {
       ".vitepress/config.js": `const escape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 export default {
@@ -229,7 +310,7 @@ export default {
     out: ".vitepress/dist",
   },
   Zensical: {
-    pages: (i, l) => `docs/${l}/page-${i}.md`,
+    pages: (name, l) => `docs/${l}/${name}.md`,
     files: {
       "docs/index.md": "# Home\n",
       "zensical.toml": `[project]\nsite_name = "Site"\nsite_url = "https://example.com/"\n`,
@@ -240,13 +321,17 @@ export default {
   },
 };
 
+const programs = join(root, "programs");
+mkdirSync(join(programs, "bin"), { recursive: true });
+const download = (url) =>
+  execFileSync("curl", ["-fsSL", "--retry", "3", url], { maxBuffer: 1 << 28 });
 const quiet = { stdio: ["ignore", "ignore", "inherit"] };
 const names = Object.keys(tools).filter((name) => only.length === 0 || only.includes(name));
 
 // Leaves time to find out about a bad release
 const before = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
 const PYTHON_TOOLS = ["zensical", "hugo"];
-if (names.some((name) => !tools[name].npm && !tools[name].version) && !existsSync(pip)) {
+if (names.some((name) => PYTHON_TOOLS.includes(name.toLowerCase())) && !existsSync(pip)) {
   mkdirSync(root, { recursive: true });
   const run = (...args) => execFileSync(join(pip, "python"), ["-m", "pip", ...args], quiet);
   execFileSync("python3", ["-m", "venv", join(root, "python")], quiet);
@@ -256,7 +341,7 @@ if (names.some((name) => !tools[name].npm && !tools[name].version) && !existsSyn
 
 const versionOf = (name) => {
   const tool = tools[name];
-  if (tool.version) return tool.version();
+  if (tool.version) return tool.version().trim().split(" ").at(-1);
   if (tool.npm) {
     const file = join(root, name, "node_modules", tool.npm[0], "package.json");
     return JSON.parse(readFileSync(file, "utf8")).version;
@@ -266,18 +351,16 @@ const versionOf = (name) => {
   return /^Version: (.*)$/m.exec(info)[1];
 };
 
-const prepare = (name) => {
+const write = (path, content) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+};
+
+const install = (name) => {
   const tool = tools[name];
   const dir = join(root, name);
-  const write = (file, content) => {
-    mkdirSync(dirname(join(dir, file)), { recursive: true });
-    writeFileSync(join(dir, file), content);
-  };
-  // Pages of an earlier run with more files
-  for (const old of globSync("**/page-*.md", { cwd: dir, exclude: (f) => f === "node_modules" })) {
-    rmSync(join(dir, old));
-  }
-  write("package.json", `{ "private": true, "type": "module" }`);
+  write(join(dir, "package.json"), `{ "private": true, "type": "module" }`);
+  tool.install?.();
   if (tool.npm) {
     // Ours may be younger than a week: as a file, `before` does not go for it
     const packages = tool.npm.map((name) => {
@@ -288,29 +371,65 @@ const prepare = (name) => {
     const flags = ["--no-audit", "--no-fund", `--before=${before}`];
     execFileSync("npm", ["install", ...flags, ...packages], { cwd: dir, ...quiet });
   }
-  for (const [file, content] of Object.entries(tool.files)) write(file, content);
-  for (let i = 0; i < files; i++) {
-    for (const locale of ["en", "fr"]) write(tool.pages(i, locale), markdown(i, locale));
+};
+
+const posts = () => {
+  const dir = join(root, "posts");
+  if (!existsSync(dir)) {
+    const git = (...args) => execFileSync("git", ["-C", dir, ...args], quiet);
+    mkdirSync(dir);
+    git("init", "-q");
+    git("fetch", "-q", "--depth=1", POSTS.from, POSTS.commit);
+    git("checkout", "-q", "FETCH_HEAD");
   }
-  return dir;
+  const files = globSync(`_markdown-samples/${POSTS.count}/*.md`, { cwd: dir }).sort();
+  return files.map((file) => {
+    const [, title, text] = /^---\ntitle: (.*)\n---\n([^]*)$/.exec(
+      readFileSync(join(dir, file), "utf8"),
+    );
+    return { name: `page-${basename(file, ".md")}`, locale: "en", title, text };
+  });
 };
 
-const results = {
-  date: new Date().toISOString(),
-  pages: files * 2,
-  cores: cpus().length,
-  cpu: cpus()[0].model,
-  node: process.version,
-  tools: [],
-};
-console.log(`${results.pages} pages, ${results.cores} × ${results.cpu}, Node ${results.node}`);
-console.log(`Milliseconds, best of ${RUNS}\n`);
-console.log("| | First | Again | Edit |\n|---|--:|--:|--:|");
+// The name of each begins with "page-"
+const SITES = [
+  {
+    name: "with lists, tables and code, in two languages",
+    pages: () =>
+      Array.from({ length: files }, (_, i) =>
+        ["en", "fr"].map((locale) => ({ name: `page-${i}`, locale, ...sample(i, locale) })),
+      ).flat(),
+  },
+  {
+    name: "of plain text, from Zach Leatherman's benchmark",
+    pages: posts,
+    without: ["Astro", "VitePress", "Zensical"],
+  },
+];
 
-const measure = (name, env = {}) => {
+const fill = (name, pages) => {
+  const tool = tools[name];
+  const dir = join(root, name);
+  // Pages of the site before
+  for (const old of globSync("**/page-*.md", { cwd: dir, exclude: (f) => f === "node_modules" })) {
+    rmSync(join(dir, old));
+  }
+  const french = pages.some(({ locale }) => locale === "fr");
+  for (const [file, content] of Object.entries(tool.files)) {
+    const link = french ? "" : / <a href="[^"]*">Français<\/a>/;
+    write(join(dir, file), content.replace(link, ""));
+  }
+  const text = tool.markdown ?? yaml;
+  for (const page of pages) {
+    write(join(dir, tool.pages(page.name, page.locale)), text(page, page.locale));
+  }
+};
+
+const measure = (name, pages, env) => {
   const tool = tools[name];
   const dir = join(root, name);
   const best = { first: Infinity, again: Infinity, edit: Infinity };
+  let spent = 0;
   const build = (kind) => {
     const [command, ...args] = tool.run(env);
     const start = performance.now();
@@ -323,40 +442,67 @@ const measure = (name, env = {}) => {
     const seconds = (performance.now() - start) / 1000;
     if (status !== 0) throw new Error(`${String(stdout).slice(-2000)}${stderr}`);
     best[kind] = Math.min(best[kind], seconds);
+    spent += seconds;
   };
-  for (let run = 0; run < RUNS; run++) {
+  for (let run = 0; run < RUNS.least || (run < RUNS.most && spent < RUNS.seconds); run++) {
     for (const path of tool.clean) rmSync(join(dir, path), { recursive: true, force: true });
     build("first");
     build("again");
-    appendFileSync(join(dir, tool.pages(0, "en")), `\nEdited, run ${run}.\n`);
+    appendFileSync(join(dir, tool.pages(pages[0].name, "en")), `\nEdited, run ${run}.\n`);
     build("edit");
   }
-  const pages = globSync("**/page-*{.html,/index.html}", { cwd: join(dir, tool.out) }).length;
-  if (pages !== results.pages) throw new Error(`made ${pages} pages`);
+  const made = globSync("**/page-*{.html,/index.html}", { cwd: join(dir, tool.out) });
+  if (made.length !== pages.length) throw new Error(`made ${made.length} pages`);
+  // Some tools go on after a mistake, with a page that lacks something
+  const edited = made.find((file) => file.includes(pages[0].name) && !file.startsWith("fr"));
+  if (!readFileSync(join(dir, tool.out, edited), "utf8").includes("Edited, run 2.")) {
+    throw new Error("did not make the edited page again");
+  }
   return best;
 };
 
-// A new version may need other settings: the other tools are still compared
-const attempt = (label, name, env) => {
-  const row = { name: label, version: "", ours: name === "Plumelet" };
-  try {
-    if (!env) prepare(name);
-    row.version = versionOf(name);
-    Object.assign(row, measure(name, env));
-  } catch (err) {
-    console.error(`${label} failed: ${err.message}`);
-    if (row.ours) process.exitCode = 1;
-  }
-  const cells = ["first", "again", "edit"].map(
-    (kind) => (row[kind] * 1000 || undefined)?.toFixed(1) ?? "failed",
-  );
-  console.log(`| ${label} ${row.version} | ${cells.join(" | ")} |`);
-  results.tools.push(row);
+const results = {
+  date: new Date().toISOString(),
+  cores: cpus().length,
+  cpu: cpus()[0].model,
+  node: process.version,
+  sites: [],
 };
-for (const name of names) {
-  attempt(name, name);
-  if (name === "vite-ssr-i18n-basic") {
-    attempt(`${name}, its fastest`, name, { OURS: "1", INCREMENTAL: "1" });
+console.log(`${results.cores} × ${results.cpu}, Node ${results.node}. In milliseconds.`);
+const installed = {};
+for (const { name, pages: make, without = [] } of SITES) {
+  const pages = make();
+  const site = { name, pages: pages.length, tools: [] };
+  results.sites.push(site);
+  console.log(`\n${pages.length} pages ${name}\n`);
+  console.log("| | First | Again | Edit |\n|---|--:|--:|--:|");
+
+  // A new version may need other settings: the other tools are still compared
+  const attempt = (label, name, env = {}) => {
+    const row = { name: label, version: "", ours: name === "Plumelet" };
+    try {
+      if (!installed[name]) {
+        install(name);
+        installed[name] = versionOf(name);
+      }
+      row.version = installed[name];
+      fill(name, pages);
+      Object.assign(row, measure(name, pages, env));
+    } catch (err) {
+      console.error(`${label} failed: ${err.message}`);
+      if (row.ours) process.exitCode = 1;
+    }
+    const cells = ["first", "again", "edit"].map(
+      (kind) => (row[kind] * 1000 || undefined)?.toFixed(1) ?? "failed",
+    );
+    console.log(`| ${label} ${row.version} | ${cells.join(" | ")} |`);
+    site.tools.push(row);
+  };
+  for (const name of names.filter((name) => !without.includes(name))) {
+    attempt(name, name);
+    if (name === "vite-ssr-i18n-basic") {
+      attempt(`${name}, its fastest`, name, { OURS: "1", INCREMENTAL: "1" });
+    }
   }
 }
 writeFileSync(join(root, "results.json"), JSON.stringify(results));

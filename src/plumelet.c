@@ -16,7 +16,7 @@
 #endif
 
 #define LOCALES 16
-#define VERSION "0.1.0"
+#define VERSION "0.1.1"
 #define THREADS 64
 
 typedef struct {
@@ -42,6 +42,13 @@ static uint64_t shared_stamp, language_stamp[LOCALES], asset_stamp;
 static int64_t shared_time, language_time[LOCALES], asset_time, newest_page; // of the newest of them
 static Str *outputs; // of each page, by language
 static uint64_t *stamps, *stamps_before; // the same, of its source
+// Pages with a link to nothing are made again by the next build, which so reports
+// it again. Those of this build, and of the last. `making`: the one that a thread
+// is at, + 1. Other mistakes may come from what pages share: after those
+// (`all_mistaken`) it makes them all.
+static char *mistaken, *mistaken_before, all_mistaken;
+static PER_THREAD size_t making;
+static void mistake(void) { *(making ? &mistaken[making - 1] : &all_mistaken) = 1; }
 static int make_all, remake, remake_language[LOCALES], listed_changed, state_changed;
 // In dev: what changed since the last build, when the system told it all. The
 // others are as they were, and are not looked at.
@@ -402,6 +409,7 @@ static void missing_translation(int l, Str key, const char *file, int shown) {
   Str message = text("src/data/%.*s.json has no \"%.*s\": ", ARG(locales[l]), ARG(key));
   Str in = shown ? text("%s shows the \"%.*s\" text", file, ARG(locales[default_locale])) : text("%s shows the key", file);
   pthread_mutex_lock(&lock);
+  all_mistaken = 1;
   int at = found_in(&untranslated, message);
   if (at < 0) add_name(&untranslated, message), push(&untranslated_in, in);
   else if (compare(in, untranslated_in.items[at]) < 0) untranslated_in.items[at] = in;
@@ -892,10 +900,11 @@ static void check_link(Worker *w, Str url, Str link, Page *page, int l) {
   url.n = n;
   if (path_index[place_of_path(url)]) return;
   // Not a page: looked at once all is made
-  for (size_t i = w->links.count; i >= 3 && i + 96 > w->links.count; i -= 3) if (same(w->links.items[i - 3], url)) return;
+  for (size_t i = w->links.count; i >= 4 && i + 128 > w->links.count && w->links.items[i - 1].n == making; i -= 4) if (same(w->links.items[i - 4], url)) return;
   push(&w->links, (Str){zero_ended(url), url.n});
   push(&w->links, (Str){zero_ended(link), link.n});
   push(&w->links, page->file[l]);
+  push(&w->links, (Str){NULL, making});
 }
 
 static void put_url(Worker *w, Buf *out, Str link, Page *page, int l, int is_href) {
@@ -951,7 +960,8 @@ static void make_page(Worker *w, Page *page) {
     Str output = outputs[at];
     int64_t newest = language_time[l] > shared_time ? language_time[l] : shared_time;
     if (page->lists[l] && newest_page > newest) newest = newest_page;
-    int must = remake || remake_language[l];
+    int must = remake || remake_language[l] || mistaken_before[at];
+    making = at + 1;
     if (must && page->markdown[l] && !same(read, page->file[l])) read = page->file[l], read_page(w, page, l); // and looks at it
     int is_known = !must && stamps_before[at] && as_before(S("src/pages/"), page->file[l]);
     Look look = is_known ? (Look){.stamp = stamps_before[at]} : look_at_source(page - pages, l, NULL);
@@ -1335,7 +1345,7 @@ static int build(void) { // returns what the program does
     unchanged += workers[i].same;
   }
   int problems = report(workers, threads);
-  if (problems) shared_stamp = 0; // the next build makes all pages, and reports them again
+  if (all_mistaken) shared_stamp = 0;
   if (made || state_changed || problems) write_file(STATE, page_list()), unlink(UNFINISHED);
   clock_gettime(CLOCK_MONOTONIC, &stop);
   printf("%d pages made, %d unchanged, in %.1f ms\n", made, unchanged,

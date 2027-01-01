@@ -210,7 +210,7 @@ static Str page_list(void) {
     Page *page = &pages[i];
     for (int l = 0; l < locale_count; l++) {
       if (!page->file[l].n || !page->path[l].n) continue;
-      add(&list, page->lists[l] ? S("L ") : S("- "));
+      add(&list, mistaken[i * locale_count + l] ? page->lists[l] ? S("K ") : S("! ") : page->lists[l] ? S("L ") : S("- "));
       add(&list, outputs[i * locale_count + l]), add(&list, S(" < ")), add(&list, page->file[l]);
       add_stamp(&list, '\t', stamps[i * locale_count + l]), add_char(&list, '\n');
     }
@@ -309,6 +309,7 @@ static void compare_with_last(void) {
   public_files = sorted_files("public", 1);
   stamps = alloc((each + 1) * sizeof(*stamps)), stamps_before = alloc((each + 1) * sizeof(*stamps));
   public_stamps = alloc((public_files.count + 1) * sizeof(*stamps)), public_before = alloc((public_files.count + 1) * sizeof(*stamps));
+  mistaken = alloc(each + 1), mistaken_before = alloc(each + 1);
   outputs = alloc((each + 1) * sizeof(*outputs)), sources = alloc((each + 1) * sizeof(*sources));
   for (size_t i = 0; i < page_count; i++) {
     for (int l = 0; l < locale_count; l++) if (pages[i].file[l].n && pages[i].path[l].n) outputs[i * locale_count + l] = output_of(&pages[i], l);
@@ -328,8 +329,9 @@ static void compare_with_last(void) {
     if (!outputs[i].n) continue;
     Str line = next_line(&a);
     uint64_t stamp = take_stamp(&line);
-    lists[i] = line.n && *line.p == 'L', stamps_before[i] = stamp;
-    changed = !(goes_past(&line, S("L ")) || goes_past(&line, S("- "))) || !goes_past(&line, outputs[i]) || !goes_past(&line, S(" < ")) ||
+    char kind = line.n ? *line.p : 0;
+    lists[i] = kind == 'L' || kind == 'K', mistaken_before[i] = kind == '!' || kind == 'K', stamps_before[i] = stamp;
+    changed = !(lists[i] || mistaken_before[i] || kind == '-') || !goes_past(&line, (Str){line.p, 2}) || !goes_past(&line, outputs[i]) || !goes_past(&line, S(" < ")) ||
               !same(line, pages[i / locale_count].file[i % locale_count]);
   }
   for (size_t i = 0; i < public_files.count && !changed; i++) {
