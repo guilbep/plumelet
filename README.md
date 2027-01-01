@@ -63,7 +63,7 @@ On 29 test photos, next to sharp as the plugin uses it:
 | PNG | 1,816 KB | 1,746 KB |
 | WebP | 655 KB | 657 KB |
 
-Each pixel of a PNG looks for the nearest of up to 256 colours: that search is in assembly (`nearest-*.S`), 6 to 8 times faster than C on Intel. Each machine makes the same files, to the byte.
+Each pixel of a PNG looks for the nearest of up to 256 colours: that search is in assembly (`nearest-*.S`), 5 to 8 times faster than C on Intel, and 1.4 times on ARM. Each machine makes the same files, to the byte.
 
 The quality is the same for JPEG and WebP. PNG keeps a little more of it. Photos are turned upright, and lose their place, camera and preview. Colour profiles other than sRGB stay. An animated PNG, or a JPEG for print, is copied as it is.
 

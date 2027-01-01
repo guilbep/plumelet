@@ -59,7 +59,10 @@ case "${1:-release}" in
   check)
     flags="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
     # gcc for ARM makes libwebp 50 times slower when it checks the stack too
-    stack=$([ "$(uname)" = Linux ] && case "$(${CC:-cc} -dumpmachine)" in aarch64*) echo --param asan-stack=0 ;; esac || true)
+    stack=
+    case "$(uname) $(${CC:-cc} -dumpmachine)" in
+      Linux\ aarch64*) stack="--param asan-stack=0" ;;
+    esac
     libraries libraries-check $flags $stack
     flags="$flags $same -Isrc"
     ${CC:-cc} $flags -DCHECK_PLANS src/plumelet.c src/images.c $markdown src/*.S build/libraries-check.a -lpthread -lm -o build/plumelet-check
