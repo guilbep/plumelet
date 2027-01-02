@@ -107,6 +107,15 @@ const check = async (name, original) => {
   writeFileSync(input, original);
   const { status, stderr } = spawnSync(program, [input, small, webp], { encoding: "utf8" });
   if (status) return problems.push(`${name}: ${status} ${stderr}`);
+  // Asked for only the WebP: the same one, and nothing else. Of grey ones both.
+  const files = () =>
+    [webp, ...[480, 800, 1200].map((size) => `${webp}-${size}`)].map((f) => readFileSync(f));
+  const [all, kept] = [files(), readFileSync(small)];
+  spawnSync(program, [input, small, webp], { env: { ...process.env, ONLY_WEBP: "1" } });
+  if (files().some((file, i) => !file.equals(all[i]))) problems.push(`${name}: another WebP alone`);
+  if (readFileSync(small).length && !/gray.*jpg/.test(name))
+    problems.push(`${name}: made for nothing`);
+  writeFileSync(small, kept);
   const upright = sharp(original).autoOrient();
   const theirs = {
     small: await (

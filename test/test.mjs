@@ -982,6 +982,66 @@ test(
   },
 );
 
+test(
+  "of an image next to a page only the WebP is made, and of the same one in the assets both",
+  { skip: program.endsWith("-dev") },
+  async () => {
+    const image = await sharp(await photo(700, 60))
+      .png()
+      .toBuffer();
+    const beside = { "src/layouts/main.html": "{{ raw body }}", "src/pages/a/sea.png": image };
+    const text = "![Sea](a/sea.png)\n";
+    const both = { "src/assets/images/sea.png": image };
+    const shown = `${text}![Sea](/assets/images/sea.png)\n`;
+    const { dir, edit } = site({ ...beside, "src/pages/about.md": text });
+    const made = (folder) =>
+      files(join(folder, "dist/assets/images")).map((name) => [
+        name.replace(/\.\w{8}\./, "."),
+        readFileSync(join(folder, "dist/assets/images", name)).length,
+      ]);
+    assert.match(build(dir).out, /1 image made smaller/);
+    assert.deepEqual(
+      made(dir).map(([name]) => name),
+      ["sea.webp"],
+    );
+    assert.equal(
+      readdirSync(join(dir, ".plumelet/cache")).some((name) => !name.endsWith(".webp")),
+      false,
+    );
+    // Then the other way is wanted as well
+    edit({ ...both, "src/pages/about.md": shown });
+    assert.match(build(dir).out, /1 image made smaller/);
+    const size = Object.fromEntries(made(dir))["sea.png"];
+    assert.ok(size < image.length, `${size} of ${image.length}`);
+    assert.doesNotMatch(build(dir).out, /made smaller/);
+    // Both at once, which two threads may do at the same time
+    for (let i = 0; i < 5; i++) {
+      const at_once = site({ ...beside, ...both, "src/pages/about.md": shown });
+      assert.equal(build(at_once.dir).status, 0);
+      assert.deepEqual(made(at_once.dir), made(dir));
+    }
+    // With another name in the assets, a page shows that one, and not `sea.png`
+    const other = site({
+      ...beside,
+      "src/pages/about.md": shown.replace("images/sea", "images/lake"),
+      "src/assets/images/lake.png": image,
+    });
+    assert.equal(build(other.dir).status, 0);
+    assert.deepEqual(
+      made(other.dir).map(([name]) => name),
+      ["lake.png", "lake.webp", "sea.webp"],
+    );
+    // A WebP made by hand takes the place in the assets, and next to pages
+    const own = site({
+      ...beside,
+      "src/pages/about.md": text,
+      "src/assets/images/sea.webp": await picture(10, "webp"),
+    });
+    assert.equal(build(own.dir).status, 0);
+    assert.ok(made(own.dir).some(([name, n]) => name === "sea.png" && n === size));
+  },
+);
+
 test("line ends of Windows", () => {
   const text =
     "---\ntitle: Hi\ndate: 2025-01-01\n---\n\n# One\n\ntwo\nlines\n\n```js\na\n\nb\n```\n";

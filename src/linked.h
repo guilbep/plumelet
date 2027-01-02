@@ -67,7 +67,8 @@ static void publish_one(void *unused, size_t i) {
     if (!path.n) continue;
     const char *output = text("dist%.*s", ARG(path)).p;
     int is_there = modified(output) != 0;
-    if (found_in(&linked_ends, end_of_path(path)) >= 0) {
+    int is_for_none = !k && is_only_webp(p) && p->webp.n; // its path is that of the same image with another name
+    if (!is_for_none && found_in(&linked_ends, end_of_path(path)) >= 0) {
       p->is_linked = 1;
       if (is_there) continue;
       Buf b = {0};

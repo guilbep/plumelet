@@ -14,7 +14,7 @@ int main(int argc, char **argv) {
   if (fread(data, 1, size, in) != size) return 2;
   fclose(in);
   Shrunk shrunk;
-  if (!image_shrink(data, size, getenv("ONE_THREAD") == NULL, &shrunk)) { free(data); return 1; }
+  if (!image_shrink(data, size, getenv("ONE_THREAD") == NULL, getenv("ONLY_WEBP") != NULL, &shrunk)) { free(data); return 1; }
   Bytes made[2 + SIZES] = {shrunk.same_kind, shrunk.webp};
   for (int i = 0; i < 2 + SIZES; i++) {
     char name[4096];
