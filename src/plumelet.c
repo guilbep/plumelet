@@ -25,6 +25,7 @@ typedef struct {
   Str *section, *group;        // also: where it is in the navigation
   char *markdown, *own, *lists; // also; `own`: that file is for it alone; `lists`: it has a list of other pages
   int hidden, general;         // `general`: there is a file for all languages
+  int is_listed;               // in routes.config.json
 } Page;
 typedef struct { Str name, value; } Field;
 typedef struct { Field *items; size_t count, room; } Fields;
@@ -47,7 +48,7 @@ static uint64_t *stamps, *stamps_before; // the same, of its source
 // it again. Those of this build, and of the last. `making`: the one that a thread
 // is at, + 1. Other mistakes may come from what pages share: after those
 // (`all_mistaken`) it makes them all.
-static char *mistaken, *mistaken_before, all_mistaken;
+static char *mistaken, *mistaken_before, all_mistaken, *made_now;
 static PER_THREAD size_t making;
 static void mistake(void) { *(making ? &mistaken[making - 1] : &all_mistaken) = 1; }
 static int make_all, remake, remake_language[LOCALES], listed_changed, state_changed;
@@ -233,7 +234,7 @@ static void load_routes(Json *routes, Json *sections[2], int depth) {
     Page *page = page_with(text_for(get(r, S("key")), S("")));
     Json *priority = get(r, S("priority"));
     if (priority) page->priority = priority->text;
-    page->hidden = is(get(r, S("hidden")), "true");
+    page->hidden = is(get(r, S("hidden")), "true"), page->is_listed = 1;
     for (int l = 0; l < locale_count; l++) {
       Str p = text_for(path, locales[l]);
       page->title[l] = text_for(get(r, S("title")), locales[l]);
@@ -810,6 +811,7 @@ typedef struct {
   int has_plain;
 } Text;
 
+typedef struct { size_t from, to; Str id, written; int is_there; } Anchor; // a link to a heading, from a page to a page: places in `outputs`
 typedef struct {
   Buf source, noted, html, small, title, body, toc;
   Text text;
@@ -818,6 +820,8 @@ typedef struct {
   Markdown *markdown;
   Worked *layout[LOCALES], *outer[LOCALES]; // the last one; and of a template
   int made, same, planned, makes_extras;
+  Anchor *anchors;
+  size_t anchor_count, anchor_room;
 } Worker;
 typedef struct { Page *page; int l; Str title, body, toc; Fields *fields; } Now;
 
@@ -1006,12 +1010,18 @@ static void index_paths(void) {
   }
 }
 
+static void add_anchor(Worker *w, size_t to, Str id, Str written);
 static void check_link(Worker *w, Str url, Str link, Page *page, int l) {
+  if (url.n && *url.p == '#') add_anchor(w, making - 1, from(url, 1), link);
   if (!url.n || *url.p != '/' || (url.n > 1 && url.p[1] == '/')) return; // another site, or this page
   size_t n = 0;
   while (n < url.n && url.p[n] != '?' && url.p[n] != '#') n++;
+  const char *anchor = memchr(url.p + n, '#', url.n - n);
+  Str id = anchor ? from(url, anchor + 1 - url.p) : S("");
   url.n = n;
-  if (path_index[place_of_path(memchr(url.p, '%', n) || memchr(url.p, '&', n) ? decoded(url) : url)]) return;
+  int to = path_index[place_of_path(memchr(url.p, '%', n) || memchr(url.p, '&', n) ? decoded(url) : url)];
+  if (to && id.n) add_anchor(w, (size_t)(to - 1) / LOCALES * locale_count + (to - 1) % LOCALES, id, link);
+  if (to) return;
   // Not a page: looked at once all is made
   for (size_t i = w->links.count; i >= 4 && i + 128 > w->links.count && w->links.items[i - 1].n == making; i -= 4) if (same(w->links.items[i - 4], url)) return;
   push(&w->links, (Str){zero_ended(url), url.n});
@@ -1084,7 +1094,7 @@ static void make_page(Worker *w, Page *page) {
     if (!must && stamps[at] == stamps_before[at] && !(page->lists[l] && listed_changed) &&
         (is_known || modified(output.p) > newest)) { w->same++; continue; } // at the same instant: it may be older
     if (!w->made) drop_state();
-    w->made++;
+    w->made++, made_now[at] = 1;
     Now now = {.page = page, .l = l, .fields = &w->fields};
     Program *program, own = {0};
     Plan *plan = NULL;
@@ -1217,11 +1227,12 @@ static void shared_program(void) { // another one may make other pages
 }
 
 #include "extras.h"
-#include "checks.h"
 static void drop_state(void) { rename(STATE, UNFINISHED); }
 
 #include "pictures.h"
 #include "linked.h"
+#include "anchors.h"
+#include "checks.h"
 static int read_beside(Buf *b, Str path) {
   for (size_t i = 0; i < picture_count; i++) {
     Picture *p = &pictures[i];

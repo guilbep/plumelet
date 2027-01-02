@@ -96,6 +96,7 @@ static const char HELP_SETTINGS[] =
   "  \"imageDimensions\": true            width and height on images, so that text\n"
   "                                     does not jump. The css needs height: auto\n"
   "  \"redirects\": { \"/old\": \"/new\" }    pages that lead to another\n"
+  "  \"allInMenu\": true                  tells which pages routes.config.json lacks\n"
   "  \"checks\": \"error\"                  a missing link or text stops the build\n\n"
   "On, unless you turn it off with false:\n\n"
   "  \"images\"                           smaller images, and WebP\n"
