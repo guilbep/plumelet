@@ -23,7 +23,7 @@ static Str srcset_of(Str asset) {
 }
 
 static int has_attribute(Str tag, Str name) { // `name`: with the space before it
-  for (const char *at; tag.n && (at = memmem(tag.p, tag.n, name.p, name.n)); tag = from(tag, at + 1 - tag.p)) {
+  for (const char *at; tag.n && (at = find_text(tag.p, tag.n, name.p, name.n)); tag = from(tag, at + 1 - tag.p)) {
     size_t after = at + name.n - tag.p;
     if (after < tag.n && strchr("= >\n", tag.p[after])) return 1;
   }
@@ -35,7 +35,7 @@ static int has_attribute(Str tag, Str name) { // `name`: with the space before i
 static int change_images(Buf *html, Str key, Buf *out, Shift **shifts, size_t *shift_count, size_t *shift_room) {
   const char *p = html->p, *end = p + html->n, *kept = p;
   *shift_count = 0, out->n = 0;
-  while (sized_paths.list.count && (p = memmem(p, end - p, "<img ", 5))) {
+  while (sized_paths.list.count && (p = find_text(p, end - p, "<img ", 5))) {
     const char *start = p, *src = NULL, *close = p;
     char quote = 0;
     for (; close < end && (quote || *close != '>'); close++) {
@@ -57,7 +57,7 @@ static int change_images(Buf *html, Str key, Buf *out, Shift **shifts, size_t *s
     if (at < 0) continue;
     Str more = sized_attributes.items[at];
     if (image_dimensions && (has_attribute(tag, S(" width")) || has_attribute(tag, S(" height")) || has_attribute(tag, S(" style")))) {
-      more.n = (const char *)memmem(more.p, more.n, " width=\"", 8) - more.p;
+      more.n = (const char *)find_text(more.p, more.n, " width=\"", 8) - more.p;
     }
     if (!more.n) continue;
     add(out, (Str){kept, stop + 1 - kept}), add(out, more);

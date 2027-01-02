@@ -27,3 +27,7 @@ const MdLink *md_links(const Markdown *, size_t *count);
 // the environment. AVX512_2: with VBMI2, of 2019 and later.
 enum { NOTHING, AVX2, AVX512, AVX512_2, NEON = 1 };
 extern int md_level;
+
+// As memmem: the first `what` of `k` characters in the text, or NULL. Before
+// md_start(), or without assembly, in C.
+const char *find_text(const char *p, size_t n, const char *what, size_t k);

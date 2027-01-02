@@ -187,7 +187,7 @@ static void highlight_any(Buf *out, Str s, const Language *is) {
     size_t to;
     int c = char_at(s, i, &size);
     if (is->kind == SVELTE && !i && (to = past(s, 0, "---\n"))) { // Astro has its script there
-      const char *end = memmem(s.p + to, s.n - to, "\n---", 4);
+      const char *end = find_text(s.p + to, s.n - to, "\n---", 4);
       if (end) { i = to; PART(js, (size_t)(end - s.p)); i += 4; continue; }
     }
     if (!in_tag && (to = past(s, i, is->open))) {
@@ -254,7 +254,7 @@ static int change_code(Buf *html, Buf *out, Shift **shifts, size_t *shift_count,
   static const char START[] = "<pre><code class=\"language-", END[] = "</code></pre>";
   const char *p = html->p, *end = p + html->n, *kept = p;
   *shift_count = 0, out->n = 0;
-  while ((p = memmem(p, end - p, START, sizeof(START) - 1))) {
+  while ((p = find_text(p, end - p, START, sizeof(START) - 1))) {
     const char *start = p;
     p += sizeof(START) - 1;
     const char *quote = memchr(p, '"', end - p), *code = quote + 2;

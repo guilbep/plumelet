@@ -129,7 +129,7 @@ static Json *redirects(void) {
 }
 static void check_redirects(void) {
   for (Json *r = redirects(); r; r = r->next) {
-    if (!is_text(r) || !r->text.n || !starts(r->key, S("/")) || memmem(r->key.p, r->key.n, "..", 2) || memchr(r->key.p, 0, r->key.n)) {
+    if (!is_text(r) || !r->text.n || !starts(r->key, S("/")) || find_text(r->key.p, r->key.n, "..", 2) || memchr(r->key.p, 0, r->key.n)) {
       fail("site.json: a redirect is \"/old\": \"/new\", not \"%.*s\"", ARG(r->key));
     }
     if (path_index[place_of_path(decoded(r->key))]) fail("site.json: there is a page at %.*s, which cannot be a redirect too", ARG(r->key));
@@ -266,7 +266,7 @@ static Str page_list(void) {
 static Str output_in(Str line) {
   if (line.n < 2) return S("");
   if (*line.p == '+') return text("dist/%.*s", ARG(from(line, 2)));
-  const char *arrow = memmem(line.p, line.n, " < ", 3);
+  const char *arrow = find_text(line.p, line.n, " < ", 3);
   return *line.p != '=' && arrow ? (Str){line.p + 2, arrow - line.p - 2} : S("");
 }
 
@@ -312,7 +312,7 @@ static void make_extras(void) {
   while (before.n) { // those that are no longer made
     Str line = next_line(&before);
     take_stamp(&line);
-    int is_kept = !starts(line, S("dist/")) || memmem(line.p, line.n, "..", 2);
+    int is_kept = !starts(line, S("dist/")) || find_text(line.p, line.n, "..", 2);
     for (size_t i = 0; i < extras.count && !is_kept; i++) is_kept = same(extras.items[i], line);
     for (size_t i = 0; i < page_count * locale_count && !is_kept; i++) is_kept = same(outputs[i], line);
     for (size_t i = 0; i < public_files.count && !is_kept; i++) is_kept = same(from(line, 5), public_files.items[i]);
@@ -394,7 +394,7 @@ static void compare_with_last(void) {
       take_stamp(&line);
       Str path = output_in(line);
       // Only what is inside, whatever the file says
-      if (!starts(path, S("dist/")) || memmem(path.p, path.n, "..", 2)) continue;
+      if (!starts(path, S("dist/")) || find_text(path.p, path.n, "..", 2)) continue;
       if (names.count && bsearch(&path, names.items, names.count, sizeof(Str), by_text)) continue;
       remove_output(path);
     }

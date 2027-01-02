@@ -291,7 +291,7 @@ static size_t read_fields(Str source, Fields *fields, Str file) {
   if (!starts(source, S("---\n"))) return 0;
   const char *p = source.p + 3, *end = source.p + source.n;
   for (;;) { // a `---` alone; without one it is a line and a heading
-    p = memmem(p, end - p, "\n---", 4);
+    p = find_text(p, end - p, "\n---", 4);
     if (!p) return 0;
     const char *after = p + 4;
     while (after < end && blank(*after) && *after != '\n') after++;

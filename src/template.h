@@ -65,9 +65,9 @@ static Str word(Str *s) { // the next word; quotes hold one together
 static Node *read_nodes(TemplateIn *in, int inside, Str *end) {
   Node *first = NULL, **last = &first;
   for (;;) {
-    const char *open = in->rest.n ? memmem(in->rest.p, in->rest.n, "{{", 2) : NULL;
+    const char *open = in->rest.n ? find_text(in->rest.p, in->rest.n, "{{", 2) : NULL;
     Str before = {in->rest.p, open ? (size_t)(open - in->rest.p) : in->rest.n};
-    const char *eta = before.n ? memmem(before.p, before.n, "<%", 2) : NULL; // or it would be online, as text
+    const char *eta = before.n ? find_text(before.p, before.n, "<%", 2) : NULL; // or it would be online, as text
     if (eta) fail_for_eta(in->file, in->start, from(in->rest, eta - in->rest.p));
     if (before.n) {
       Node *node = *last = alloc(sizeof(Node));
@@ -78,7 +78,7 @@ static Node *read_nodes(TemplateIn *in, int inside, Str *end) {
       if (inside) fail("%s: an {{ if }} or {{ each }} has no {{ end }}", in->file);
       return first;
     }
-    const char *stop = in->rest.p + in->rest.n, *close = memmem(open, stop - open, "}}", 2);
+    const char *stop = in->rest.p + in->rest.n, *close = find_text(open, stop - open, "}}", 2);
     if (!close) fail("%s: {{ is not closed near \"%.30s\"", in->file, open);
     Str tag = trim((Str){open + 2, close - open - 2}), args = tag;
     close += 2;

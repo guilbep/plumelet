@@ -97,7 +97,7 @@ case "${1:-release}" in
     ${CC:-cc} $flags -DCHECK_PLANS src/plumelet.c src/images.c $markdown src/*.S build/libraries-check.a -lpthread -lm -o build/plumelet-check & a=$!
     ${CC:-cc} $flags test/fuzz.c $markdown src/*.S -o build/fuzz & b=$!
     ${CC:-cc} -O2 -Isrc test/fuzz.c $markdown src/*.S -o build/fuzz-fast & e=$! # tries four times as many
-    ${CC:-cc} $flags test/minify-check.c -o build/minify-check & c=$!
+    ${CC:-cc} $flags test/minify-check.c $markdown src/*.S -o build/minify-check & c=$!
     ${CC:-cc} $flags -w -Ibuild -DNO_IMAGES test/unit.c $markdown src/*.S -lpthread -lm -o build/unit & f=$!
     ${CC:-cc} $flags src/images.c test/shrink.c src/nearest-*.S build/libraries-check.a -lpthread -lm -o build/shrink & d=$!
     all $a $b $c $d $e $f

@@ -33,14 +33,14 @@ static void find_linked(Str output, Str html) {
   Buf line = {0};
   add(&line, output);
   Str folder = S("/assets/images/");
-  for (const char *at; html.n && (at = memmem(html.p, html.n, folder.p, folder.n));) {
+  for (const char *at; html.n && (at = find_text(html.p, html.n, folder.p, folder.n));) {
     html = from(html, at + folder.n - html.p);
     for (size_t i = 0; i < html.n && !strchr("\"<>", html.p[i]); i++) {
       Str end = html.p[i] == '.' ? hashed_end(from(html, i)) : S("");
       if (!end.n) continue;
       Str as = GLUE(S("\t"), end, S("\t"));
       add_char(&line, '\t'); // for the last one
-      if (!memmem(line.p, line.n, as.p, as.n)) add(&line, end);
+      if (!find_text(line.p, line.n, as.p, as.n)) add(&line, end);
       else line.n--;
       break;
     }

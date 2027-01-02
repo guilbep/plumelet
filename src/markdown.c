@@ -54,6 +54,8 @@ int md_level = NOTHING;
 void md_index_avx2(const char *, size_t, uint64_t *);
 void md_index_avx512(const char *, size_t, uint64_t *);
 size_t md_slug_avx512(const char *, size_t, char *);
+const char *find_avx2(const char *, size_t, const char *, size_t);
+const char *find_avx512(const char *, size_t, const char *, size_t);
 
 static int best_level(void) {
   __builtin_cpu_init();
@@ -70,6 +72,30 @@ static int best_level(void) { return NOTHING; }
 
 void md_start(void) {
   md_level = getenv("NO_ASSEMBLY") ? NOTHING : best_level();
+}
+
+const char *find_text(const char *p, size_t n, const char *what, size_t k) {
+  if (n < k) return NULL;
+  if (k < 2) return k ? memchr(p, *what, n) : p;
+#if defined(__x86_64__) && !defined(NO_ASSEMBLY)
+  if (md_level == AVX512_2) return find_avx512(p, n, what, k);
+  if (md_level >= AVX2 && n >= k + 31) return find_avx2(p, n, what, k);
+#endif
+  size_t i = 0;
+#ifndef __TINYC__
+  // The same in C: the first and the last character, at 16 places
+  typedef uint8_t Bytes __attribute__((vector_size(16)));
+  typedef uint64_t Halves __attribute__((vector_size(16)));
+  Bytes first = (Bytes){0} + (uint8_t)what[0], last = (Bytes){0} + (uint8_t)what[k - 1];
+  for (; i + k + 15 <= n; i += 16) {
+    Bytes a, b;
+    memcpy(&a, p + i, 16), memcpy(&b, p + i + k - 1, 16);
+    Halves found = (Halves)((a == first) & (b == last));
+    if (found[0] | found[1]) for (size_t j = i; j < i + 16; j++) if (p[j] == *what && !memcmp(p + j, what, k)) return p + j;
+  }
+#endif
+  for (; i + k <= n; i++) if (p[i] == *what && !memcmp(p + i, what, k)) return p + i;
+  return NULL;
 }
 
 Markdown *md_new(void) {
@@ -258,7 +284,7 @@ static void add_link(Markdown *m, const char *at, size_t size, int is_href) {
   m->links[m->links_count++] = (MdLink){at - m->out, size, is_href};
 }
 static int has_defines(Markdown *m) {
-  if (!m->defines) m->defines = 1 + (memmem(m->text, m->end - m->text, "]:", 2) != NULL);
+  if (!m->defines) m->defines = 1 + (find_text(m->text, m->end - m->text, "]:", 2) != NULL);
   return m->defines == 2;
 }
 
@@ -496,7 +522,7 @@ static const char *inline_text(Markdown *m, const In *in, const char *p, const c
             return UNSURE;
           }
           const char *url = close + 2, *q = url;
-          if (stop || close[1] != '(' || memmem(alt, close - alt, "ww.", 3)) return UNSURE;
+          if (stop || close[1] != '(' || find_text(alt, close - alt, "ww.", 3)) return UNSURE;
           while (is_link_char(*q)) q++;
           if (*q != ')' || q == url) return UNSURE;
           PUT("<img src=\"");
@@ -874,12 +900,12 @@ static const char *past_html(const char *p, const char *end) {
   else if (!memcmp(p, "<?", 2)) close = "?>";
   else if (!memcmp(p, "<!", 2) && !(p[2] & 0x80)) close = ">"; // also <![CDATA[
   if (close) {
-    found = memmem(p, end - p, close, strlen(close));
+    found = find_text(p, end - p, close, strlen(close));
   } else {
     int is_one = 0;
     for (int i = 0; i < 4; i++) is_one |= !strncasecmp(p + 1, NAMES[i], strlen(NAMES[i]));
     if (!is_one) return NULL;
-    for (const char *q = p; !found && (q = memmem(q, end - q, "</", 2)); q += 2) {
+    for (const char *q = p; !found && (q = find_text(q, end - q, "</", 2)); q += 2) {
       for (int i = 0; i < 4; i++) if (!strncasecmp(q + 2, NAMES[i], strlen(NAMES[i])) && q[2 + strlen(NAMES[i])] == '>') found = q;
     }
   }
@@ -889,7 +915,7 @@ static const char *past_html(const char *p, const char *end) {
 }
 
 static int has_fence(const char *p, const char *end) {
-  return memmem(p, end - p, "```", 3) || memmem(p, end - p, "~~~", 3);
+  return find_text(p, end - p, "```", 3) || find_text(p, end - p, "~~~", 3);
 }
 
 // How far the text of this line is from the left
@@ -1035,7 +1061,7 @@ static int is_space(char c) {
 
 // `~3 W → ~$5`: no strikethrough next to a space
 static void fix_strikethrough(Markdown *m, const char *text, size_t size) {
-  if (!strstr(m->raw, "<del>") || memmem(text, size, "<del", 4)) return;
+  if (!strstr(m->raw, "<del>") || find_text(text, size, "<del", 4)) return;
   char *o = m->raw;
   const char *p = m->raw, *open;
   while ((open = strstr(p, "<del>"))) {
@@ -1051,7 +1077,7 @@ static void fix_strikethrough(Markdown *m, const char *text, size_t size) {
       n++;
     }
     memcpy(mark + 2, inner, n);
-    int marks = memmem(text, size, mark, n + 2) ? 2 : 1;
+    int marks = find_text(text, size, mark, n + 2) ? 2 : 1;
     const char *before = kept ? "<del>" : &"~~"[2 - marks], *after = kept ? "</del>" : &"~~"[2 - marks];
     memcpy(o, before, strlen(before));
     o += strlen(before);

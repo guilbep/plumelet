@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include "markdown.h" // find_text
 
 #ifndef __has_feature
 #define __has_feature(x) 0

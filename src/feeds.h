@@ -14,7 +14,7 @@ static void check_feeds(void) {
   Json *all = get(settings, S("feeds"));
   if (all && all->type != '[') fail("site.json: feeds are the folders that get one: \"feeds\": [\"blog\"]");
   for (Json *f = feeds(); f; f = f->next) {
-    if (!is_text(f) || !f->text.n || starts(f->text, S("/")) || ends(f->text, S("/")) || memmem(f->text.p, f->text.n, "..", 2)) fail("site.json: a feed is a folder in src/pages: \"blog\"");
+    if (!is_text(f) || !f->text.n || starts(f->text, S("/")) || ends(f->text, S("/")) || find_text(f->text.p, f->text.n, "..", 2)) fail("site.json: a feed is a folder in src/pages: \"blog\"");
     if (!site_url.n) fail("site.json: feeds need a `siteUrl`, as the links in them are whole addresses");
   }
 }
