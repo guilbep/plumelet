@@ -17,7 +17,7 @@ markdown="src/markdown.c vendor/md4c/md4c.c vendor/md4c/md4c-html.c vendor/md4c/
 # The same sums on each machine: without this, ARM rounds them otherwise
 same="-ffp-contract=off"
 # Starts 0.5 ms sooner (macOS has no static programs)
-static=$([ "$(uname)" = Linux ] && echo -static || true)
+static=$([ "$(uname)" = Linux ] && echo "-static -Wl,--wrap=__register_frame_info,--wrap=__deregister_frame_info" || true)
 
 all() { for job; do wait "$job"; done; } # stops when one of these failed
 

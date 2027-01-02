@@ -237,7 +237,8 @@ static void make_all_extras(const char *today) {
 // ---- What the last build made, in STATE
 //
 //   = 0123456789abcdef 0123456789abcdef    the stamps of what is shared, and then by language
-//   L dist/en/a.html < a.md\t0123456789abcdef    a page; L: it lists others, or -
+//   L dist/en/a.html < a.md\t0123456789abcdef\t0123456789abcdef    a page; L: it lists others, or -
+//                  and when one does, a stamp of what lists show of this page
 //   + robots.txt\t0123456789abcdef    of public/: links to these are left alone
 
 #define STATE ".plumelet/pages"
@@ -246,6 +247,8 @@ static void make_all_extras(const char *today) {
 static Str page_list(void) {
   Buf list = {0};
   reserve(&list, page_count * 180);
+  int some = 0;
+  for (size_t i = 0; i < page_count; i++) for (int l = 0; l < locale_count; l++) some |= pages[i].lists[l];
   add_char(&list, '='), add_stamp(&list, ' ', shared_stamp);
   for (int l = 0; l < locale_count; l++) add_stamp(&list, ' ', language_stamp[l]);
   add_char(&list, '\n');
@@ -255,7 +258,13 @@ static Str page_list(void) {
       if (!page->file[l].n || !page->path[l].n) continue;
       add(&list, mistaken[i * locale_count + l] ? page->lists[l] ? S("K ") : S("! ") : page->lists[l] ? S("L ") : S("- "));
       add(&list, outputs[i * locale_count + l]), add(&list, S(" < ")), add(&list, page->file[l]);
-      add_stamp(&list, '\t', stamps[i * locale_count + l]), add_char(&list, '\n');
+      add_stamp(&list, '\t', stamps[i * locale_count + l]);
+      if (!some) { add_char(&list, '\n'); continue; }
+      // As lists read it, if they did: it may have changed since
+      int first = 0;
+      while (!same(page->file[first], page->file[l])) first++;
+      Front *front = &fronts[i * locale_count + first];
+      add_stamp(&list, '\t', front->is_read ? front->stamp : front_stamps[i * locale_count + l]), add_char(&list, '\n');
     }
   }
   for (size_t i = 0; i < public_files.count; i++) {
@@ -331,16 +340,25 @@ static void look_at_page(void *unused, size_t i) {
   (void)unused;
   Page *page = &pages[i];
   int64_t newest = 0;
-  int changed = 0;
+  int changed = 0, same_front = 0;
   for (int l = 0; l < locale_count; l++) {
     if (!page->file[l].n || !page->path[l].n) continue;
     if (as_before(S("src/pages/"), page->file[l])) continue;
     Look look = look_at_source(i, l, NULL);
-    changed |= look.stamp != stamps_before[i * locale_count + l];
+    size_t at = i * locale_count + l;
+    if (look.stamp && look.stamp != stamps_before[at]) {
+      if (!page->markdown[l]) continue; // not in lists
+      int first = 0;
+      while (!same(page->file[first], page->file[l])) first++;
+      Front *front = &fronts[i * locale_count + first];
+      if (!front->is_read) read_front(front, page, l);
+      if (front->stamp == fronts_before[at]) { same_front = 1; continue; }
+    }
+    changed |= look.stamp != stamps_before[at];
     if (look.time > newest) newest = look.time;
   }
   pthread_mutex_lock(&look_lock);
-  listed_changed |= changed;
+  listed_changed |= changed, some_same_front |= same_front;
   if (newest > newest_page) newest_page = newest;
   pthread_mutex_unlock(&look_lock);
 }
@@ -352,6 +370,7 @@ static void compare_with_last(void) {
   public_files = sorted_files("public", 1);
   stamps = alloc((each + 1) * sizeof(*stamps)), stamps_before = alloc((each + 1) * sizeof(*stamps));
   public_stamps = alloc((public_files.count + 1) * sizeof(*stamps)), public_before = alloc((public_files.count + 1) * sizeof(*stamps));
+  front_stamps = alloc((each + 1) * sizeof(*stamps)), fronts_before = alloc((each + 1) * sizeof(*stamps));
   made_now = alloc(each + 1), mistaken = alloc(each + 1), mistaken_before = alloc(each + 1);
   outputs = alloc((each + 1) * sizeof(*outputs)), sources = alloc((each + 1) * sizeof(*sources)), fronts = alloc((each + 1) * sizeof(*fronts));
   for (size_t i = 0; i < page_count; i++) {
@@ -371,7 +390,8 @@ static void compare_with_last(void) {
   for (size_t i = 0; i < each && !changed; i++) {
     if (!outputs[i].n) continue;
     Str line = next_line(&a);
-    uint64_t stamp = take_stamp(&line);
+    uint64_t stamp = take_stamp(&line), first_one = take_stamp(&line);
+    if (first_one) fronts_before[i] = stamp, stamp = first_one;
     char kind = line.n ? *line.p : 0;
     lists[i] = kind == 'L' || kind == 'K', mistaken_before[i] = kind == '!' || kind == 'K', stamps_before[i] = stamp;
     changed = !(lists[i] || mistaken_before[i] || kind == '-') || !goes_past(&line, (Str){line.p, 2}) || !goes_past(&line, outputs[i]) || !goes_past(&line, S(" < ")) ||

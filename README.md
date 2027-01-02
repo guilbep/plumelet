@@ -37,7 +37,7 @@ plumelet preview my-site            # shows my-site/dist as it will be online
 
 `plumelet --help` has the rest: `plumelet help templates`, `settings`, `markdown` and `site` tell what you can write, without leaving the terminal.
 
-In `dev`, a change to a stylesheet shows in 3 to 15 ms, without loading the page again: what you typed, opened or scrolled to stays. A page that a change does not touch stays as it is. Mistakes show in the page.
+In `dev`, the browser hears of a change 2,000 to 4,500 µs after it is saved (on Linux), and a stylesheet shows without loading the page again: what you typed, opened or scrolled to stays. A page that a change does not touch stays as it is. Mistakes show in the page.
 
 ## Speed
 

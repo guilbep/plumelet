@@ -1203,6 +1203,33 @@ test("lists of pages, newest first, follow their pages", () => {
   assert.match(page("en/news.html"), /\[Old &amp; new 2026-01-01 [^\]]*\]\[Newer/);
 });
 
+test("a page that only has another text leaves the lists alone", () => {
+  const { dir, page, edit } = site({
+    "src/pages/news.html":
+      "{{ layout main }}{{ each post in pages posts }}[{{ post.title }} {{ post.mood }}]{{ end }}",
+    "src/pages/posts/a.md": "---\ndate: 2024-01-01\nmood: fine\n---\n# First\n\nText\n",
+    "src/pages/posts/b.md": "---\ndate: 2025-01-01\ntitle: Second\nmood: fine\n---\nText\n",
+  });
+  const first = "---\ndate: 2024-01-01\nmood: fine\n---\n# First\n\n";
+  build(dir);
+  const steps = [
+    ["posts/a.md", `${first}Another text\n`, 2, /\[Second fine\]\[First fine\]/],
+    ["posts/a.md", `${first}Another text\n\n# Third\n`, 2, /\[Second fine\]\[First fine\]/],
+    ["posts/a.md", first.replace("First", "1st"), 4, /\[Second fine\]\[1st fine\]/],
+    ["posts/a.md", first.replace("fine", "good"), 4, /\[Second fine\]\[First good\]/],
+    ["posts/a.md", first.replace("2024", "2026"), 4, /\[First fine\]\[Second fine\]/],
+  ];
+  for (const [file, text, count, list] of steps) {
+    edit({ [`src/pages/${file}`]: text });
+    assert.equal(made(build(dir)), count, text);
+    assert.match(page("en/news.html"), list);
+    assert.equal(made(build(dir)), 0, "and then nothing is left to make");
+  }
+  edit({ "src/pages/posts/c.md": "New\n" });
+  build(dir);
+  assert.match(page("fr/news.html"), /\[.*c \]/);
+});
+
 test("the template language", () => {
   const { dir, page } = site({
     "src/pages/tags.html": [

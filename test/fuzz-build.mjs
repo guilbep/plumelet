@@ -37,12 +37,15 @@ const pictures = await Promise.all(
   }),
 );
 let count = 0;
+// Tags, and a menu from folders, have all pages made when a title changes: then a
+// list that misses it would not be found. So at times there are none, and more lists.
+const hasTags = random(2) > 0;
 const page = () => `${one(["", "blog/", "b/"])}${one(["a", "b", "c", "d"])}`;
 const file = () => `${one(["", "blog/"])}${one(["f", "g"])}.${one(["pdf", "svg"])}`;
 const image = () => `${one(["", "blog/", "assets/images/"])}${one(["h", "i"])}.jpg`;
 const text = () => {
-  const draft = !random(3);
-  const head = `---\ntitle: T${++count}\ndraft: ${draft}\n${one(["", "", `order: ${random(4)}\n`])}tags: [${Array.from({ length: random(4) }, () => one(["x", "Two words", "two words", "é", "C#", "?"])).join(", ")}]\nlayout: ${one(["main", "list", "plain", "plain"])}\n---\n`;
+  const draft = !random(hasTags ? 3 : 12);
+  const head = `---\ntitle: T${++count}\ndraft: ${draft}\n${one(["", "", `order: ${random(4)}\n`])}tags: [${Array.from({ length: random(4) }, () => one(["x", "Two words", "two words", "é", "C#", "?"])).join(", ")}]\nlayout: ${one(hasTags ? ["main", "list", "plain", "plain"] : ["main", "list", "list", "plain"])}\n---\n`;
   // A page with a link to nothing is always made again: some have only links to headings
   const links = random(2)
     ? ""
@@ -52,6 +55,17 @@ const text = () => {
 };
 const CHANGES = {
   page: () => write(`src/pages/${page()}${one(["", "", ".fr"])}.md`, text()),
+  // Only the text, or only what lists show
+  edit: () => {
+    const files = all(join(site, "src/pages")).filter((path) => path.endsWith(".md"));
+    if (!files.length) return;
+    const path = `src/pages/${one(files)}`;
+    const old = fs.readFileSync(join(site, path), "utf8");
+    write(
+      path,
+      random(2) ? `${old}\nEdit ${++count}\n` : old.replace(/title: .*/, `title: T${++count}`),
+    );
+  },
   file: () => write(`src/pages/${file()}`, `${random(5)}`),
   image: () => {
     const path = image();
@@ -76,13 +90,14 @@ const CHANGES = {
   layout: () =>
     write(
       "src/layouts/main.html",
-      `${++count}{{ each m in menu }}{{ m.path }};{{ end }}{{ raw tags }}{{ raw body }}${one(["", '<img src="/f.svg">', "{{ each t in tags }}{{ t.path }} {{ t.count }}{{ end }}"])}`,
+      `${++count}{{ each m in menu }}{{ m.path }};{{ end }}${hasTags ? "{{ raw tags }}" : ""}{{ raw body }}${one(["", '<img src="/f.svg">', hasTags ? "{{ each t in tags }}{{ t.path }} {{ t.count }}{{ end }}" : ""])}`,
     ),
   output: () => {
     const files = all(join(site, "dist"));
     if (files.length) fs.rmSync(join(site, "dist", one(files)));
   },
   template: () =>
+    hasTags &&
     write(
       "src/pages/tags/[tag].html",
       `{{ layout ${one(["main", "plain"])} }}${++count}{{ tag }}{{ each p in tagged tag }}{{ p.title }} {{ end }}`,
@@ -104,8 +119,15 @@ const CHANGES = {
               ],
             },
           ],
-          [{ folder: "." }],
-          [{ section: "B", folder: "blog", pages: [{ key: "a", title: "A" }] }, { folder: "b" }],
+          ...(hasTags
+            ? [
+                [{ folder: "." }],
+                [
+                  { section: "B", folder: "blog", pages: [{ key: "a", title: "A" }] },
+                  { folder: "b" },
+                ],
+              ]
+            : []),
         ]),
       }),
     ),
@@ -135,7 +157,9 @@ const dev = async () => {
 let builds = 0,
   bad = 0;
 for (const end = Date.now() + seconds * 1000; Date.now() < end && !bad; builds++) {
-  const names = Array.from({ length: 1 + random(3) }, () => one(Object.keys(CHANGES)));
+  const names = Array.from({ length: 1 + random(3) }, () =>
+    one(hasTags || random(2) ? Object.keys(CHANGES) : ["edit"]),
+  );
   const isDev = builds > 0 && !random(3);
   if (builds) for (const change of names) CHANGES[change]();
   if (isDev) await dev();

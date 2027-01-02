@@ -161,6 +161,7 @@ static void answer(Connection *c) { // c->request is complete
 static int build(void), changed(void);
 static int can_tell; // whether changes come with the name of the file, for all files
 static void watch_all(void);
+static int is_whole; // the last changes are files that were written and closed: no more is to come
 static int is_told(const char *folder) { // whether something in it changed, or may have
   for (size_t i = 0; i < told.list.count; i++) if (starts(told.list.items[i], str(folder))) return 1;
   return !all_told;
@@ -182,6 +183,8 @@ static uint64_t dates_in(const char *folder) {
 
 // In a process of its own, which may fail, and frees its memory by ending
 static void build_apart(int again) { // again: it may be tried once more
+  static pid_t last_child;
+  if (last_child) waitpid(last_child, NULL, 0), last_child = 0;
   int ends[2];
   if (pipe(ends)) fail("%s", strerror(errno));
   fflush(stdout);
@@ -190,7 +193,12 @@ static void build_apart(int again) { // again: it may be tried once more
   if (!child) {
     dup2(ends[1], 2);
     close(ends[0]);
-    exit(build());
+    int problems = build();
+    // All is written: nobody has to wait until the memory of this process is gone
+    fflush(NULL);
+    char end[2] = {0, problems ? 'p' : 'b'};
+    (void)!write(ends[1], end, 2);
+    _exit(0);
   }
   close(ends[1]);
   Buf errors = {0};
@@ -199,11 +207,13 @@ static void build_apart(int again) { // again: it may be tried once more
     reserve(&errors, 4096);
     n = read(ends[0], errors.p + errors.n, 4096);
     if (n > 0) errors.n += n;
-  } while (n > 0);
+  } while (n > 0 && !(errors.n > 1 && !errors.p[errors.n - 2]));
   close(ends[0]);
-  int status;
-  waitpid(child, &status, 0);
-  if (status && again) { // an editor may be in the middle of its steps
+  // A zero, and how it ended: 'b': built, 'p': with problems that are errors here
+  int is_complete = errors.n > 1 && !errors.p[errors.n - 2], status = !is_complete || errors.p[errors.n - 1] == 'p';
+  if (is_complete) errors.n -= 2, last_child = child;
+  else waitpid(child, NULL, 0);
+  if (!is_complete && again) { // an editor may be in the middle of its steps
     usleep(20000);
     if (changed()) return free(errors.p), build_apart(1);
   }
@@ -271,6 +281,7 @@ static void watch_all(void) { // again when there may be other folders
 static int changed(void) {
   _Alignas(struct inotify_event) char buffer[16384];
   int some = 0, folders = 0;
+  is_whole = 1;
   for (ssize_t n; (n = read(watcher, buffer, sizeof(buffer))) > 0;) {
     for (char *p = buffer; p < buffer + n;) {
       struct inotify_event *event = (void *)p;
@@ -286,6 +297,7 @@ static int changed(void) {
         some = 1;
         Str path = text("%s/%s", folder ? folder : "", name);
         struct stat s;
+        if (!(event->mask & (IN_CLOSE_WRITE | IN_MOVED_TO)) || stat(path.p, &s) || !s.st_size) is_whole = 0;
         // Too many at once, a folder, or a link, which may be one to a folder
         if (!folder || !*name || event->mask & IN_ISDIR || (!lstat(path.p, &s) && !S_ISREG(s.st_mode))) folders = 1;
         else if (found_in(&told, path) < 0) { add_name(&told, path); continue; }
@@ -339,7 +351,10 @@ static int serve(int port) { // -1: the first free one from 5173, or 4173
     int ready = poll(polls, CONNECTIONS + 2, is_preview ? -1 : PAUSE);
     if (!is_preview && (ready == 0 || polls[1].revents) && changed()) {
       // Some save in several steps: until it is quiet for a moment
-      do usleep(1000); while (changed());
+      while (!is_whole) {
+        usleep(1000);
+        if (!changed()) break;
+      }
       build_apart(1);
     }
     if (polls[0].revents) {

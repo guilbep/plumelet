@@ -19,7 +19,7 @@
 #endif
 
 #define LOCALES 16
-#define VERSION "0.1.7"
+#define VERSION "0.1.8"
 #define THREADS 64
 
 typedef struct {
@@ -45,8 +45,10 @@ static size_t index_room;
 // the files that any page may use, or any page of a language.
 static uint64_t shared_stamp, language_stamp[LOCALES], asset_stamp;
 static int64_t shared_time, language_time[LOCALES], asset_time, newest_page; // of the newest of them
+static int some_same_front; // a page changed, but not what lists show of it
 static Str *outputs; // of each page, by language
 static uint64_t *stamps, *stamps_before; // the same, of its source
+static uint64_t *front_stamps, *fronts_before; // the same, of what lists show of it
 // Pages with a link to nothing are made again by the next build, which so reports
 // it again. Those of this build, and of the last. `making`: the one that a thread
 // is at, + 1. Other mistakes may come from what pages share: after those
@@ -321,7 +323,9 @@ static int by_date(const void *a, const void *b) {
 typedef struct { Str folder; int l; Items items; Page **pages; } Listed;
 // What lists show of a page, read once for all lists and languages. Those wait for
 // each other, and in one of them no page comes twice.
-typedef struct { int is_read; Fields fields; Str title; } Front;
+typedef struct { int is_read; Fields fields; Str title; uint64_t stamp; } Front;
+// Of all that lists can show of a page: when it stays the same, so do they
+static uint64_t front_stamp(Str fields, Str title) { uint64_t h = hash(fields) * 31 ^ hash(title); return h + !h; }
 static Front *fronts; // by page and language; of a shared file, at the first one that has it
 static pthread_mutex_t lists_lock = PTHREAD_MUTEX_INITIALIZER;
 static void read_front(Front *front, Page *page, int l) {
@@ -338,6 +342,7 @@ static void read_front(Front *front, Page *page, int l) {
   Str title = title_of(&front->fields, from(source, at), page->key);
   int is_in_page = title.p >= source.p && title.p < source.p + source.n;
   front->title = is_in_page ? (Str){zero_ended(title), title.n} : title;
+  front->stamp = front_stamp((Str){source.p, at}, title);
   front->is_read = 1;
 }
 static void read_item(void *listed, size_t i) {
@@ -1148,10 +1153,9 @@ static void read_page(Worker *w, Page *page, int l) {
 static void make_page(Worker *w, Page *page) {
   Str read = {0}, parsed = {0}, source = {0}, template = {0};
   Node *nodes = NULL;
+  uint64_t front = 0;
   for (int l = 0; l < locale_count; l++) {
     if (!page->file[l].n || !page->path[l].n) continue;
-    char input[4096];
-    snprintf(input, sizeof(input), "src/pages/%.*s", ARG(page->file[l]));
     size_t at = (page - pages) * locale_count + l;
     Str output = outputs[at];
     int64_t newest = language_time[l] > shared_time ? language_time[l] : shared_time;
@@ -1161,10 +1165,15 @@ static void make_page(Worker *w, Page *page) {
     if (must && page->markdown[l] && !same(read, page->file[l])) read = page->file[l], read_page(w, page, l); // and looks at it
     int is_known = !must && stamps_before[at] && as_before(S("src/pages/"), page->file[l]);
     Look look = is_known ? (Look){.stamp = stamps_before[at]} : look_at_source(page - pages, l, NULL);
-    stamps[at] = look.stamp;
+    stamps[at] = look.stamp, front_stamps[at] = fronts_before[at];
     if (look.time > newest) newest = look.time;
     if (!must && stamps[at] == stamps_before[at] && !(page->lists[l] && listed_changed) &&
-        (is_known || modified(output.p) > newest)) { w->same++; continue; } // at the same instant: it may be older
+        (is_known || modified(output.p) > newest)) { // at the same instant: it may be older
+      // Newer than the page that changed, or the next build would make it
+      if (page->lists[l] && some_same_front) utimensat(AT_FDCWD, output.p, NULL, 0);
+      w->same++;
+      continue;
+    }
     if (!w->made) drop_state();
     w->made++, made_now[at] = 1;
     Now now = {.page = page, .l = l, .fields = &w->fields};
@@ -1176,12 +1185,16 @@ static void make_page(Worker *w, Page *page) {
         if (!same(read, page->file[l])) read = page->file[l], read_page(w, page, l);
         parsed = read;
         source = as_str(w->source);
-        source = with_notes(from(source, read_fields(source, &w->fields, read)), &w->noted);
+        Str fields = {source.p, read_fields(source, &w->fields, read)};
+        source = from(source, fields.n);
+        front = front_stamp(fields, title_of(&w->fields, source, page->key));
+        source = with_notes(source, &w->noted);
         if (source.n && source.p[source.n - 1] != '\n') ((char *)source.p)[source.n++] = '\n';
         if (!is_draft(&w->fields)) convert(w, source, page->key);
         else if (add_draft(read, stamps[at]), is_dev) convert(w, source, page->key);
       }
       if (!is_dev && is_draft(&w->fields)) continue; // all of it is made again, without this one
+      front_stamps[at] = front;
       now.title = title_of(&w->fields, source, page->key);
       Str layout = field(&w->fields, S("layout"));
       if (!layout.n) layout = default_layout;
@@ -1196,6 +1209,7 @@ static void make_page(Worker *w, Page *page) {
         if (makes_search) make_search_line(page, l, now.title, body);
       }
     } else {
+      const char *input = GLUE(S("src/pages/"), page->file[l]).p;
       Build b = {.locale = l, .file = input, .title = constant(page->key), .body = constant(S("")), .tag = tag_of(page, l)};
       if (b.tag) b.title = constant(b.tag->title);
       if (!same(template, page->file[l])) nodes = read_template(str(input)), template = page->file[l];
@@ -1243,6 +1257,15 @@ static void make_page(Worker *w, Page *page) {
 static struct { _Alignas(64) int next; } parts[THREADS];
 static int part_count;
 static Worker workers[THREADS];
+// The others start when there is work for them: each takes some 80 us, in which one
+// thread looks at many pages, or makes one or two
+static pthread_t helpers[THREADS];
+static int has_helpers;
+static void *work(void *);
+static void start_helpers(void) {
+  has_helpers = 1;
+  for (int i = 1; i < part_count; i++) if (pthread_create(&helpers[i], NULL, work, &workers[i])) fail("cannot start a thread");
+}
 #ifdef SYS_unshare
 // Else all threads share one table of open files, and wait for each other at its lock
 static void own_files(void) { syscall(SYS_unshare, 0x400); } // CLONE_FILES
@@ -1258,7 +1281,10 @@ static void *work(void *arg) {
   for (int k = 0; k < part_count; k++) {
     size_t part = (w - workers + k) % part_count, end = pieces * (part + 1) / part_count;
     for (size_t at; (at = pieces * part / part_count + NEXT(parts[part].next)) < end;) {
-      for (size_t i = at * AT_A_TIME; i < (at + 1) * AT_A_TIME && i < page_count; i++) make_page(w, &pages[i]);
+      for (size_t i = at * AT_A_TIME; i < (at + 1) * AT_A_TIME && i < page_count; i++) {
+        make_page(w, &pages[i]);
+        if (w == workers && w->made > 4 && !has_helpers) start_helpers();
+      }
     }
   }
   return NULL;
@@ -1574,13 +1600,12 @@ static int build(void) { // returns what the program does
   int threads = processors();
   if ((size_t)threads > page_count / AT_A_TIME + 1) threads = page_count / AT_A_TIME + 1;
   part_count = threads;
-  pthread_t ids[THREADS];
   workers[0].makes_extras = 1;
-  for (int i = 1; i < threads; i++) if (pthread_create(&ids[i], NULL, work, &workers[i])) fail("cannot start a thread");
+  if (make_all || remake || page_count * locale_count > 256) start_helpers();
   work(&workers[0]);
   int made = 0, unchanged = 0;
   for (int i = 0; i < threads; i++) {
-    if (i) pthread_join(ids[i], NULL);
+    if (i && has_helpers) pthread_join(helpers[i], NULL);
     made += workers[i].made;
     unchanged += workers[i].same;
   }
@@ -1592,8 +1617,8 @@ static int build(void) { // returns what the program does
   if (all_mistaken) shared_stamp = 0;
   if (made || state_changed || problems) write_file(STATE, page_list()), unlink(UNFINISHED);
   clock_gettime(CLOCK_MONOTONIC, &stop);
-  printf("%d pages made, %d unchanged, in %.1f ms\n", made, unchanged,
-         (stop.tv_sec - start.tv_sec) * 1e3 + (stop.tv_nsec - start.tv_nsec) / 1e6);
+  double us = (stop.tv_sec - start.tv_sec) * 1e6 + (stop.tv_nsec - start.tv_nsec) / 1e3;
+  printf("%d pages made, %d unchanged, in %.*f %s\n", made, unchanged, us >= 1e4 && us < 1e5, us < 1e4 ? us : us / 1e3, us < 1e4 ? "µs" : "ms");
   if (eta_pages.count) printf("src/pages/%.*s%s not made: rename to .html, and build again to see what to write\n", ARG(eta_pages.items[0]), eta_pages.count > 1 ? text(" and %zu more .eta files are", eta_pages.count - 1).p : " is");
   if (drafts.list.count && !is_dev) printf("%zu draft%s left out: `plumelet dev` shows %s\n", drafts.list.count, drafts.list.count > 1 ? "s are" : " is", drafts.list.count > 1 ? "them" : "it");
   if (not_drawn_in) {
@@ -1625,6 +1650,13 @@ static int make_new(const char *folder, int is_docs) {
 }
 
 #include "help.h"
+
+// A static program sorts its tables for C++ exceptions each time it starts, and so
+// reads all of them. There are none here: build.sh has the linker call these.
+void __wrap___register_frame_info(const void *tables, void *object);
+void *__wrap___deregister_frame_info(const void *tables);
+void __wrap___register_frame_info(const void *tables, void *object) { (void)tables, (void)object; }
+void *__wrap___deregister_frame_info(const void *tables) { (void)tables; return NULL; }
 
 int main(int argc, char **argv) {
 #ifdef __GLIBC__
