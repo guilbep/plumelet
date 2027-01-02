@@ -1116,7 +1116,7 @@ static size_t from_md4c(Markdown *m, const char *text, size_t size, char *out) {
     if (*p == '\\') {
       if (p[1] == '|') p++; // still escaped in the code of a table
       *o++ = *p++;
-    } else if (p[1] == 'h' && p[3] == 1 && (stop = strstr(p, (char[]){'<', '/', 'h', p[2], '>', 0}))) {
+    } else if (p[1] == 'h' && p[3] == 1 && (stop = strstr(p, ((char[]){'<', '/', 'h', p[2], '>', 0})))) {
       const char *content = p + 5;
       memcpy(o, p, 3);
       o += 3;
