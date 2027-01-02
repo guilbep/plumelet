@@ -45,7 +45,9 @@ if (
   (process.env.CI && process.platform === "linux" && process.arch === "x64")
 )
   tests.push(["node --test test/browser.mjs", [RELEASE]]);
-const chosen = tests.filter(([name]) => !names.length || names.some((part) => name.includes(part)));
+const chosen = tests.filter(
+  ([name]) => !names.length || names.some((part) => name.slice(0, 60).includes(part)),
+);
 if (!chosen.length) throw new Error(`no test has ${names.join(" or ")} in its command`);
 
 const start = Date.now();
@@ -101,8 +103,10 @@ await new Promise((done) => {
   const ended = () => (--waiting ? next() : done());
   for (const test of chosen) {
     Promise.all(test[1].map((build) => builds.get(build))).then((built) => {
-      if (built.every(Boolean)) (ready.push(test), next());
-      else ended();
+      if (built.every(Boolean)) {
+        ready.push(test);
+        next();
+      } else ended();
     });
   }
 });
