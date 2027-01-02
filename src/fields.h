@@ -169,7 +169,10 @@ static Str read_lines(Yaml *in, int outer) {
     if (!stop) stop = in->end;
     while (p < stop && *p == ' ') p++;
     if (p == stop && (inside < 0 || p - line <= inside)) { empty++, in->p = stop; continue; }
-    if (p - line <= outer || (inside >= 0 && p - line < inside)) break;
+    if (p - line <= outer || (inside >= 0 && p - line < inside)) {
+      if (p < stop && *p == '\t') fail_at(in, p, "tabs cannot be before this, only spaces");
+      break;
+    }
     if (inside < 0) {
       inside = p - line;
       while (empty) add_char(&out, '\n'), empty--;
