@@ -1203,6 +1203,60 @@ test("lists of pages, newest first, follow their pages", () => {
   assert.match(page("en/news.html"), /\[Old &amp; new 2026-01-01 [^\]]*\]\[Newer/);
 });
 
+test("a dead link in a layout is told once, and where it is", () => {
+  // Not under the name of a page, which would be another one in each build
+  const pages = Array.from({ length: 40 }, (_, i) => [
+    `src/pages/p${i}.md`,
+    `# P\n\n[x](/en/gone)\n`,
+  ]);
+  const { dir } = site({
+    ...Object.fromEntries(pages),
+    "src/layouts/main.html": '<a href="/gone">x</a>{{ raw body }}',
+  });
+  for (let i = 0; i < 6; i++) {
+    rmSync(join(dir, "dist"), { recursive: true, force: true });
+    // The build that checks itself finds it in each page too
+    const { out } = build(dir);
+    assert.match(out, /en\/gone .*does not exist: linked from p0.md and 40 more|and 41 more/);
+    assert.match(out, /fr\/gone .*linked from src\/layouts\/main.html\n|and 41 more/);
+  }
+});
+
+test("a dead link in a layout is still told when the first page with it gets another one", () => {
+  const { dir, edit } = site({
+    "src/pages/index.html": "{{ layout main }}x",
+    "src/pages/a.md": "---\nlayout: dead\n---\n# A\n",
+    "src/pages/b.md": "---\nlayout: dead\n---\n# B\n",
+    "src/layouts/dead.html": '<a href="/gone">x</a>{{ raw body }}',
+  });
+  assert.match(build(dir).out, /gone.* does not exist/);
+  for (const name of ["a", "b"]) {
+    assert.match(build(dir).out, /gone.* does not exist/);
+    edit({ [`src/pages/${name}.md`]: "# Another layout\n" });
+    (name === "a" ? assert.match : assert.doesNotMatch)(build(dir).out, /gone.* does not exist/);
+  }
+});
+
+test("HTML that forgets to end a link", () => {
+  const pages = {
+    end: '<div><a href="x\n',
+    text: '<div><a href="x\n\nMore\n',
+    inner: '<div><a href="https://a.b"><a href="y\n',
+    title: "<div><h2\u0001x\n",
+    open: 'a <a href="/en/end">one [two](text.md) [three](text.md)\n',
+  };
+  const { dir, page } = site(
+    Object.fromEntries(
+      Object.entries(pages).map(([name, text]) => [`src/pages/${name}.md`, `# A\n\n${text}`]),
+    ),
+  );
+  build(dir);
+  assert.match(page("en/open.html"), /<a href="\/en\/end">one two <a href="\/en\/text">three<\/a>/);
+  for (const [name, text] of Object.entries(pages)) {
+    assert.ok(page(`en/${name}.html`).includes(text.split(" [")[0].split("\n")[0]), name);
+  }
+});
+
 test("a page that only has another text leaves the lists alone", () => {
   const { dir, page, edit } = site({
     "src/pages/news.html":

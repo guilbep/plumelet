@@ -35,7 +35,7 @@ static int report(Worker *workers, int count) {
     int more = 0;
     for (i += 4; i < links.count && same(links.items[i], link[0]); i += 4) more += !same(links.items[i + 2], links.items[i - 2]);
     if (leads_to_file(link[0])) continue;
-    for (size_t k = first; k < i; k += 4) making = links.items[k + 3].n, mistake();
+    for (size_t k = first; k < i; k += 4) making = links.items[k + 3].n, mistake(), mistaken[making - 1] |= starts(links.items[k + 2], S("src/layouts/")) ? OF_LAYOUT : 0;
     Str written = same(link[0], link[1]) ? S("") : text(" (written \"%.*s\")", ARG(link[1]));
     Str others = more ? text(" and %d more", more) : S("");
     push(&problems, text("%.*s%.*s does not exist: linked from %.*s%.*s", ARG(link[0]), ARG(written), ARG(link[2]), ARG(others)));

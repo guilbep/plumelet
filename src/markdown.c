@@ -1103,9 +1103,9 @@ static size_t from_md4c(Markdown *m, const char *text, size_t size, char *out) {
   collect("", 0, m);
   memset(m->raw + m->raw_size, 0, 16);
   fix_strikethrough(m, m->text, m->end - m->text);
-  const char *p = m->raw, *end = p + m->raw_size;
+  const char *p = m->raw, *end = p + m->raw_size, *stop;
   char *o = out;
-  int in_link = 0, link_is_auto = 0, in_cell = 0;
+  int in_link = 0, after_link = 0, link_is_auto = 0, in_cell = 0;
   while (p < end) {
     const char *q = p;
     while (q < end && *q != '<' && !(in_cell && *q == '\\')) q++;
@@ -1116,28 +1116,30 @@ static size_t from_md4c(Markdown *m, const char *text, size_t size, char *out) {
     if (*p == '\\') {
       if (p[1] == '|') p++; // still escaped in the code of a table
       *o++ = *p++;
-    } else if (p[1] == 'h' && p[3] == 1) {
-      char close[] = {'<', '/', 'h', p[2], '>', 0};
-      const char *content = p + 5, *stop = strstr(content, close);
+    } else if (p[1] == 'h' && p[3] == 1 && (stop = strstr(p, ((char[]){'<', '/', 'h', p[2], '>', 0})))) {
+      const char *content = p + 5;
       memcpy(o, p, 3);
       o += 3;
       PUT(" id=\"");
       o = put_id(m, content, stop, o);
       PUT("\">");
       p = content;
-    } else if (!memcmp(p, "<a href=\"", 9)) {
-      const char *url = p + 9, *close = strchr(url, '"');
-      if (in_link && (close = strchr(url, '>'))) { // an address in the text of a link
-        link_is_auto = 1;
-        p = close + 1;
+    } else if (p[1] == 'a' && (p[2] == 1 || p[2] == ' ') && !memcmp(p + 3, "href=\"", 6) && *(stop = p + 9 + strcspn(p + 9, "\"<")) == '"') {
+      // \x01: of Markdown, and that is always closed. Of HTML, maybe not
+      int is_own = p[2] == 1;
+      if (is_own && (in_link || (after_link && !memcmp(strchr(strchr(stop, '>'), '<'), "</a", 3)))) { // an address in the text of a link
+        link_is_auto = 1, after_link = 0;
+        p = strchr(stop, '>') + 1;
         continue;
       }
       PUT("<a href=\"");
-      o = put_link(url, close, o);
-      p = close;
-      in_link = 1;
-    } else if (!memcmp(p, "</a>", 4)) {
-      p += 4;
+      o = put_link(p + 9, stop, o);
+      p = stop;
+      if (is_own) in_link = 1;
+      else after_link = 1; // until the next tag
+      continue;
+    } else if (!memcmp(p, "</a\x01>", 5)) {
+      p += 5;
       if (link_is_auto) { link_is_auto = 0; continue; }
       PUT("</a>");
       in_link = 0;
@@ -1146,8 +1148,9 @@ static size_t from_md4c(Markdown *m, const char *text, size_t size, char *out) {
       else if (!memcmp(p, "</t", 3)) in_cell = 0;
       *o++ = *p++;
     }
+    after_link = 0;
   }
-  return (in_link || link_is_auto || in_cell) && text + size < m->end ? (size_t)-1 : (size_t)(o - out);
+  return in_cell && text + size < m->end ? (size_t)-1 : (size_t)(o - out);
 }
 
 size_t md_complete(Markdown *m, const char *text, size_t size, char *out) {
