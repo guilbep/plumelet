@@ -259,11 +259,15 @@ static Look look_at_source(size_t i, int l, Look *known) {
   int first = 0;
   while (!same(page->file[first], page->file[l])) first++;
   Look *look = &sources[i * locale_count + first];
+  if (LATEST(look->stamp)) return *look; // which comes last
   pthread_mutex_lock(lock);
-  if (!look->stamp) *look = known ? *known : look_at(GLUE(S("src/pages/"), page->file[l]).p);
-  Look found = *look;
+  if (!look->stamp) {
+    Look found = known ? *known : look_at(GLUE(S("src/pages/"), page->file[l]).p);
+    look->size = found.size, look->time = found.time;
+    SHARE(look->stamp, found.stamp);
+  }
   pthread_mutex_unlock(lock);
-  return found;
+  return *look;
 }
 
 #include "fields.h"
@@ -1236,8 +1240,15 @@ static void make_page(Worker *w, Page *page) {
 static struct { _Alignas(64) int next; } parts[THREADS];
 static int part_count;
 static Worker workers[THREADS];
+#ifdef SYS_unshare
+// Else all threads share one table of open files, and wait for each other at its lock
+static void own_files(void) { syscall(SYS_unshare, 0x400); } // CLONE_FILES
+#else
+static void own_files(void) {}
+#endif
 static void *work(void *arg) {
   Worker *w = arg;
+  if (w != workers) own_files(); // the main one has the connections of `dev`
   w->markdown = md_new();
   if (w->makes_extras) make_extras();
   size_t pieces = (page_count + AT_A_TIME - 1) / AT_A_TIME;

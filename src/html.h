@@ -170,7 +170,7 @@ static int place_after(Str html, size_t *known) {
 static int place_at_end(Str html) { return place_after(html, &(size_t){0}); }
 
 static int has_space(Str s) {
-  for (size_t i = 0; i < s.n; i++) if (blank(s.p[i])) return 1;
+  for (size_t i = 0; i < s.n; i++) if ((unsigned char)s.p[i] <= ' ' && blank(s.p[i])) return 1;
   return 0;
 }
 

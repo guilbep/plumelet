@@ -185,11 +185,11 @@ static size_t slug(const char *p, const char *end, char *o) {
 
 size_t md_slug(const char *text, size_t size, char *out) { return slug(text, text + size, out); }
 
-static Id *find_id(Markdown *m, const char *text, size_t size) {
+static Id *find_id(Markdown *m, const char *text, size_t size) { // there are 8 bytes more to read
   uint64_t h = size, part;
   for (size_t i = 0; i < size; i += 8) {
-    part = 0;
-    memcpy(&part, text + i, size - i < 8 ? size - i : 8);
+    memcpy(&part, text + i, 8);
+    if (size - i < 8) part <<= 64 - 8 * (size - i);
     h = (h ^ part) * 0x9E3779B97F4A7C15u;
     h ^= h >> 32;
   }
