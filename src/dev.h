@@ -94,7 +94,7 @@ static const char *type_of(Str path) {
 // The file for a path, as static hosts find it; none: an empty text
 static Str served_file(Str path) {
   Str name = decoded(path);
-  if (!starts(name, S("/")) || memchr(name.p, 0, name.n) || memmem(name.p, name.n, "..", 2)) return S("");
+  if (!starts(name, S("/")) || memchr(name.p, 0, name.n) || find_text(name.p, name.n, "..", 2)) return S("");
   static const char *ENDS[] = {"", ".html", "/index.html", "index.html"};
   for (int i = 0; i < 4; i++) {
     Str file = GLUE(S("dist"), name, str(ENDS[i]));
@@ -138,7 +138,7 @@ static void answer(Connection *c) { // c->request is complete
       size_t n = 1;
       while (n < path.n && path.p[n] != '/') n++; // the one of the language
       file = GLUE(S("dist"), (Str){path.p, path.n ? n : 0}, S("/404.html"));
-      if (memmem(path.p, path.n, "..", 2) || !modified(file.p)) file = S("x.html"), add(&body, S("<p>There is no such page.</p>"));
+      if (find_text(path.p, path.n, "..", 2) || !modified(file.p)) file = S("x.html"), add(&body, S("<p>There is no such page.</p>"));
     }
     if (!body.n) read_into(&body, file.p, 0);
     if (ends(file, S(".html")) && !is_preview) {

@@ -228,7 +228,7 @@ static int read_box(Diagram *d, Str *s) { // which; -1: not known
         if (!quote) return -1;
         quoted = quote + 1 - rest.p;
       }
-      const char *close = memmem(rest.p + quoted, rest.n - quoted, SHAPES[i].close.p, SHAPES[i].close.n);
+      const char *close = find_text(rest.p + quoted, rest.n - quoted, SHAPES[i].close.p, SHAPES[i].close.n);
       if (!close || !read_text(node, (Str){rest.p, close - rest.p})) continue;
       node->shape = SHAPES[i].shape, node->has_shape = 1;
       *s = from(rest, close - rest.p + SHAPES[i].close.n);
@@ -272,7 +272,7 @@ static int read_line(Str *s, Link *link, int is_end) {
   if (!is_open) { *s = at; return 1; }
   if (is_end) return 0;
   // The text comes first
-  const char *end = at.n ? memmem(at.p, at.n, link->line == '.' ? ".-" : c == '-' ? "--" : "==", 2) : NULL;
+  const char *end = at.n ? find_text(at.p, at.n, link->line == '.' ? ".-" : c == '-' ? "--" : "==", 2) : NULL;
   if (!end || end == at.p) return 0;
   link->text = trim((Str){at.p, end - at.p});
   at = from(at, end - at.p);
@@ -418,7 +418,7 @@ static int find_named_groups(Diagram *d) {
 }
 
 static int read_diagram(Diagram *d, Str s) {
-  if (memmem(s.p, s.n, "%%{", 3)) return 0; // settings
+  if (find_text(s.p, s.n, "%%{", 3)) return 0; // settings
   Str first = next_statement(&s), word = read_id(&first);
   if (!same(word, S("graph")) && !same(word, S("flowchart"))) return 0;
   first = trim(first);

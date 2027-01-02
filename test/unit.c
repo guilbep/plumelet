@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <setjmp.h>
 #include <stdio.h>
+#include <sys/mman.h>
 #include <stdlib.h>
 static jmp_buf at_exit; // where fail() goes, when a test expects it
 static int expects_exit;
@@ -245,6 +246,31 @@ static void test_markdown(void) {
   SAME(markdown(m, "# 🦊\n", 0), "<h1 id=\"section\">🦊</h1>");
 }
 
+// Each text ends where its memory does: reading past it would stop the test
+static void test_find(void) {
+  long page = sysconf(_SC_PAGESIZE);
+  char *memory = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), *end = memory + page;
+  mprotect(end, page, PROT_NONE);
+  int best = md_level, right = 1;
+  srand(1);
+  for (int i = 0; i < 300000; i++) {
+    char what[40];
+    size_t n = rand() % (i % 9 ? 150 : 600), k = rand() % (i % 9 ? 6 : 40);
+    int kinds = 1 + rand() % 4;
+    for (size_t j = 0; j < n; j++) end[-1 - (long)j] = "a b<"[rand() % kinds];
+    for (size_t j = 0; j < k; j++) what[j] = "a b<"[rand() % kinds];
+    const char *p = end - n;
+    if (i % 2 && k && n >= k) memcpy(what, p + rand() % (n - k + 1), k);
+    md_level = rand() % (best + 1);
+    const char *wanted = NULL;
+    for (size_t j = 0; !wanted && j + k <= n; j++) if (!memcmp(p + j, what, k)) wanted = p + j;
+    right &= find_text(p, n, what, k) == wanted;
+  }
+  OK(right);
+  md_level = best;
+  munmap(memory, 2 * page);
+}
+
 // For fields.mjs: pages on stdin, a 0 after each
 static int read_pages(void) {
   Buf all = {0};
@@ -271,7 +297,7 @@ static int read_pages(void) {
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "fields")) return read_pages();
   md_start();
-  test_texts(), test_json(), test_minify(), test_notes(), test_colours(), test_diagrams(), test_fields(), test_places(), test_markdown();
+  test_texts(), test_json(), test_minify(), test_notes(), test_colours(), test_diagrams(), test_fields(), test_places(), test_markdown(), test_find();
   printf("%d checks, %d wrong\n", checks, wrong);
   return wrong > 0;
 }

@@ -259,11 +259,15 @@ static Look look_at_source(size_t i, int l, Look *known) {
   int first = 0;
   while (!same(page->file[first], page->file[l])) first++;
   Look *look = &sources[i * locale_count + first];
+  if (LATEST(look->stamp)) return *look; // which comes last
   pthread_mutex_lock(lock);
-  if (!look->stamp) *look = known ? *known : look_at(GLUE(S("src/pages/"), page->file[l]).p);
-  Look found = *look;
+  if (!look->stamp) {
+    Look found = known ? *known : look_at(GLUE(S("src/pages/"), page->file[l]).p);
+    look->size = found.size, look->time = found.time;
+    SHARE(look->stamp, found.stamp);
+  }
   pthread_mutex_unlock(lock);
-  return found;
+  return *look;
 }
 
 #include "fields.h"
@@ -408,7 +412,7 @@ static void load_pages(Json *config) {
   List files = many_files_in("src/pages");
   Json *routes = get(config, S("routes"));
   int has_folders = find_listed(routes), has_tags = 0;
-  for (size_t i = 0; i < files.count && !has_tags; i++) has_tags = memmem(files.items[i].p, files.items[i].n, "[tag]", 5) != NULL;
+  for (size_t i = 0; i < files.count && !has_tags; i++) has_tags = find_text(files.items[i].p, files.items[i].n, "[tag]", 5) != NULL;
   if (has_folders || has_tags) load_briefs(&files);
   if (has_folders) find_sources(&files);
   load_routes(routes, (Names2){0}, 0);
@@ -576,7 +580,7 @@ static int locale_named(Build *b, Str name) {
 static Str replace_all(Str s, Str what, Str by) {
   Buf b = {0};
   const char *at;
-  while (s.n && (at = memmem(s.p, s.n, what.p, what.n))) {
+  while (s.n && (at = find_text(s.p, s.n, what.p, what.n))) {
     add(&b, (Str){s.p, at - s.p});
     add(&b, by);
     s = from(s, at + what.n - s.p);
@@ -716,8 +720,8 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
       case IF: {
         Str a = node->text, with = {0};
         int differs = 0;
-        const char *sign = memmem(a.p, a.n, " == ", 4);
-        if (!sign && (sign = memmem(a.p, a.n, " != ", 4))) differs = 1;
+        const char *sign = find_text(a.p, a.n, " == ", 4);
+        if (!sign && (sign = find_text(a.p, a.n, " != ", 4))) differs = 1;
         if (sign) with = trim(from(a, sign + 4 - a.p)), a = trim((Str){a.p, sign - a.p});
         Value x = evaluate(b, vars, a), y = with.n ? evaluate(b, vars, with) : (Value){0};
         if (x.kind == CONSTANT && y.kind == CONSTANT) {
@@ -893,7 +897,7 @@ static void put(Buf *out, Value *v, Now *now, int raw) {
   Str s = v->text;
   if (v->kind == F_BODY && s.n) {
     Str body = now->body;
-    const char *at = memmem(body.p, body.n, s.p, s.n);
+    const char *at = find_text(body.p, body.n, s.p, s.n);
     add(out, at ? (Str){body.p, at - body.p} : body);
     if (at) add(out, v->prefix), add(out, from(body, at + s.n - body.p));
     return;
@@ -1107,8 +1111,8 @@ static void rewrite(Worker *w, Page *page, int l) {
   const char *p = html->p, *end = p + html->n, *href = p, *src = p; // where the next ones start
   to->n = 0;
   for (;;) {
-    if (href && href - 6 < p) href = (href = p < end ? memmem(p, end - p, "href=\"", 6) : NULL) ? href + 6 : NULL;
-    if (src && src - 5 < p) src = (src = p < end ? memmem(p, end - p, "src=\"", 5) : NULL) ? src + 5 : NULL;
+    if (href && href - 6 < p) href = (href = p < end ? find_text(p, end - p, "href=\"", 6) : NULL) ? href + 6 : NULL;
+    if (src && src - 5 < p) src = (src = p < end ? find_text(p, end - p, "src=\"", 5) : NULL) ? src + 5 : NULL;
     const char *at = href && (!src || href < src) ? href : src;
     if (!at) break;
     add(to, (Str){p, at - p});
@@ -1236,8 +1240,15 @@ static void make_page(Worker *w, Page *page) {
 static struct { _Alignas(64) int next; } parts[THREADS];
 static int part_count;
 static Worker workers[THREADS];
+#ifdef SYS_unshare
+// Else all threads share one table of open files, and wait for each other at its lock
+static void own_files(void) { syscall(SYS_unshare, 0x400); } // CLONE_FILES
+#else
+static void own_files(void) {}
+#endif
 static void *work(void *arg) {
   Worker *w = arg;
+  if (w != workers) own_files(); // the main one has the connections of `dev`
   w->markdown = md_new();
   if (w->makes_extras) make_extras();
   size_t pieces = (page_count + AT_A_TIME - 1) / AT_A_TIME;
@@ -1330,7 +1341,7 @@ static void copy_file(const char *source, const char *copy) {
 
 static void copy_one(void *own_manifest, size_t i) {
   Str name = public_files.items[i];
-  if (memmem(name.p, name.n, "site.webmanifest", 16) && *(int *)own_manifest) return;
+  if (find_text(name.p, name.n, "site.webmanifest", 16) && *(int *)own_manifest) return;
   if (!make_all && public_before[i] && as_before(S("public/"), name)) {
     public_stamps[i] = public_before[i];
     return;
@@ -1378,7 +1389,7 @@ static void add_css(Buf *out, List *seen, Str path) {
   Str css = as_str(b), folder = path;
   while (folder.n && folder.p[folder.n - 1] != '/') folder.n--;
   const char *at;
-  while (css.n && (at = memmem(css.p, css.n, "@import", 7))) {
+  while (css.n && (at = find_text(css.p, css.n, "@import", 7))) {
     Str rest = from(css, at + 7 - css.p);
     size_t i = 0;
     while (i < rest.n && blank(rest.p[i])) i++;
@@ -1469,7 +1480,7 @@ static void keep_assets(size_t images, size_t after) { // where those start, and
     Str line = next_line(&rest);
     const char *tab = memchr(line.p, '\t', line.n);
     Str path = tab ? from(line, tab + 1 - line.p) : S("");
-    if (!starts(path, S("/assets/")) || memmem(path.p, path.n, "..", 2)) continue;
+    if (!starts(path, S("/assets/")) || find_text(path.p, path.n, "..", 2)) continue;
     if (!paths.count || !bsearch(&path, paths.items, paths.count, sizeof(Str), by_text)) unlink(text("dist%.*s", ARG(path)).p);
   }
   if (old_assets.n < 18 || !same(from(as_str(now), 18), from(old_assets, 18))) remake = state_changed = 1; // pages have the paths

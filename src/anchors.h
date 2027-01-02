@@ -39,7 +39,7 @@ static void find_targets(void *unused, size_t t) {
   if (!read_into(&page, outputs[first->to].p, 0)) return; // told otherwise
   for (int k = 0; k < 2; k++) {
     Str rest = as_str(page), name = k ? S(" name=") : S(" id=");
-    for (const char *at; rest.n && (at = memmem(rest.p, rest.n, name.p, name.n));) {
+    for (const char *at; rest.n && (at = find_text(rest.p, rest.n, name.p, name.n));) {
       rest = from(rest, at + name.n - rest.p);
       size_t n = 0;
       char quote = rest.n && (*rest.p == '"' || *rest.p == '\'') ? *rest.p : 0;

@@ -164,7 +164,7 @@ static void forget_others(Str old) {
       Str part = {line.p, tab ? (size_t)(tab - line.p) : line.n};
       line = from(line, part.n + (tab != NULL));
       // Only what is inside, whatever the file says
-      if (i < 2 || !starts(part, S("/assets/images/")) || memmem(part.p, part.n, "..", 2)) continue;
+      if (i < 2 || !starts(part, S("/assets/images/")) || find_text(part.p, part.n, "..", 2)) continue;
       if (!now.count || !bsearch(&part, now.items, now.count, sizeof(Str), by_text)) unlink(text("dist%.*s", ARG(part)).p);
     }
   }

@@ -435,7 +435,7 @@ When somebody needs it: other diagrams than flowcharts, `localesMeta`, and a 404
 | `sizes.h` | `srcset` for images in Markdown |
 | `docs.h`, `highlight.h`, `diagram.h` | notes, navigation, table of contents and search; colours for code; flowcharts, `groups.h` with subgraphs |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |
-| `index-*.S`, `nearest-*.S` | the assembly: AVX-512, AVX2, ARM |
+| `index-*.S`, `find-*.S`, `nearest-*.S` | the assembly: AVX-512, AVX2, ARM |
 | `html.h`, `base.h` | minifying; strings, files, JSON |
 
 In `vendor/` is code of others, part of the program:
@@ -443,7 +443,7 @@ In `vendor/` is code of others, part of the program:
 | | | |
 | - | - | - |
 | [md4c](https://github.com/mity/md4c) 0.5.3 | MIT | Markdown that the fast converter leaves alone. A few lines changed: look for "changed for this project". |
-| [libwebp](https://chromium.googlesource.com/webm/libwebp) 1.6.0 | BSD | makes WebP: the encoder alone |
+| [libwebp](https://chromium.googlesource.com/webm/libwebp) 1.6.0 | BSD | makes WebP: the encoder alone. Its trellis is another one: look for "Changed for this project". |
 | [libdeflate](https://github.com/ebiggers/libdeflate) 1.27 | MIT | packs PNG |
 | [stb_image](https://github.com/nothings/stb) 2.34 | public domain | reads PNG and JPEG |
 

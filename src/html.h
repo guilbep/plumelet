@@ -82,7 +82,7 @@ static size_t minify_html(Str html, char *out) {
       else if (q + 1 < end && q[0] == '-' && q[1] == '>') q += 2;
       else {
         for (;; q++) {
-          q = memmem(q, end - q, "--", 2);
+          q = find_text(q, end - q, "--", 2);
           if (!q) { q = end; break; }
           if (q + 2 < end && q[2] == '>') { q += 3; break; }
           if (q + 3 < end && q[2] == '!' && q[3] == '>') { q += 4; break; }
@@ -146,7 +146,7 @@ static int place_after(Str html, size_t *known) {
       for (int v = 0; VERBATIM[v]; v++) {
         if (strlen(VERBATIM[v]) != size || strncasecmp(VERBATIM[v], name, size)) continue;
         for (;; p++) {
-          const char *close = memmem(p, end - p, "</", 2);
+          const char *close = find_text(p, end - p, "</", 2);
           if (!close) return p < end && end[-1] == '<' ? UNKNOWN : IN_VERBATIM + v;
           p = close;
           if (p + size + 3 > end) return UNKNOWN;
@@ -157,7 +157,7 @@ static int place_after(Str html, size_t *known) {
       continue;
     }
     if (end - start >= 4 && !memcmp(start, "<!--", 4)) { // only the usual ones
-      const char *close = memmem(start + 4, end - start - 4, "--", 2);
+      const char *close = find_text(start + 4, end - start - 4, "--", 2);
       if (!close || close == start + 4 || start[4] == '-' || start[4] == '>' || close + 2 >= end || close[2] != '>') return UNKNOWN;
       p = close + 3;
     } else if (*p == '!' || *p == '?' || *p == '/') {
@@ -170,14 +170,14 @@ static int place_after(Str html, size_t *known) {
 static int place_at_end(Str html) { return place_after(html, &(size_t){0}); }
 
 static int has_space(Str s) {
-  for (size_t i = 0; i < s.n; i++) if (blank(s.p[i])) return 1;
+  for (size_t i = 0; i < s.n; i++) if ((unsigned char)s.p[i] <= ' ' && blank(s.p[i])) return 1;
   return 0;
 }
 
 // The next `href="` or `src="`: where the link starts, or NULL
 static const char *next_link(Str s, int *is_href) {
-  const char *href = s.n ? memmem(s.p, s.n, "href=\"", 6) : NULL;
-  const char *src = s.n ? memmem(s.p, href ? (size_t)(href - s.p) : s.n, "src=\"", 5) : NULL;
+  const char *href = s.n ? find_text(s.p, s.n, "href=\"", 6) : NULL;
+  const char *src = s.n ? find_text(s.p, href ? (size_t)(href - s.p) : s.n, "src=\"", 5) : NULL;
   *is_href = !src;
   return src ? src + 5 : href ? href + 6 : NULL;
 }
@@ -190,7 +190,7 @@ static Str minify_css(Str css) {
     const char *p = css.p + i;
     size_t left = css.n - i, n = 0;
     if (left > 1 && p[0] == '/' && p[1] == '*') {
-      const char *close = memmem(p + 2, left - 2, "*/", 2);
+      const char *close = find_text(p + 2, left - 2, "*/", 2);
       i = close ? (size_t)(close + 2 - css.p) : css.n;
       continue;
     }
@@ -283,7 +283,7 @@ static Str minify_js(Str js) {
       continue;
     }
     if (c == '/' && p + 1 < end && p[1] == '*') {
-      const char *close = memmem(p + 2, end - p - 2, "*/", 2);
+      const char *close = find_text(p + 2, end - p - 2, "*/", 2);
       if (!close) return js;
       for (; p < close; p++) line |= *p == '\n' || *p == '\r' || (unsigned char)*p == 0xE2;
       space = 1;

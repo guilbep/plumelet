@@ -14,6 +14,22 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include "markdown.h" // find_text
+
+// With threads, glibc surrounds each of these with work for pthread_cancel(),
+// which nothing here uses: 1% of a build
+#if defined(__linux__) && defined(__x86_64__) || defined(__linux__) && defined(__aarch64__)
+#include <sys/syscall.h>
+#define open_file(path, flags, mode) ((int)syscall(SYS_openat, AT_FDCWD, path, flags, mode))
+#define read_file(f, to, n) ((ssize_t)syscall(SYS_read, f, to, n))
+#define write_some(f, parts, n) ((ssize_t)syscall(SYS_writev, f, parts, n))
+#define close_file(f) syscall(SYS_close, f)
+#else
+#define open_file open
+#define read_file read
+#define write_some writev
+#define close_file close
+#endif
 
 #ifndef __has_feature
 #define __has_feature(x) 0
@@ -42,10 +58,16 @@ static void fail(const char *format, ...) {
 static int set_once(int *flag) { return (*flag)++; }
 #define SET_ONCE(flag) set_once(&(flag))
 #define NEXT(count) (count)++
+#define LATEST(number) (number)
+#define SHARE(number, value) ((number) = (value))
 #else
 #define PER_THREAD __thread
-#define SET_ONCE(flag) __atomic_exchange_n(&(flag), 1, __ATOMIC_RELAXED) // what it was
+// What it was. Only looks when it can: threads that write to one place wait for each other.
+#define SET_ONCE(flag) (__atomic_load_n(&(flag), __ATOMIC_RELAXED) || __atomic_exchange_n(&(flag), 1, __ATOMIC_RELAXED))
 #define NEXT(count) __atomic_fetch_add(&(count), 1, __ATOMIC_RELAXED)
+// Who sees the number that SHARE() wrote also sees all that was written before it
+#define LATEST(number) __atomic_load_n(&(number), __ATOMIC_ACQUIRE)
+#define SHARE(number, value) __atomic_store_n(&(number), value, __ATOMIC_RELEASE)
 #endif
 
 // Zeroed memory. Small pieces come from one block: there are many.
@@ -137,6 +159,7 @@ static void add_escaped(Buf *b, Str s) {
   size_t from = 0;
   for (size_t i = 0; i < s.n; i++) {
     Str as;
+    if ((unsigned char)s.p[i] > '>') continue; // letters
     switch (s.p[i]) {
       case '&': as = S("&amp;"); break;
       case '<': as = S("&lt;"); break;
@@ -192,7 +215,7 @@ static uint64_t stamp_of(const char *path, int64_t *newest) {
 // Appends the file, and leaves `slack` zero bytes after it. 0: there is none.
 // `look`: what it was like before it was read.
 static int read_and_look(Buf *b, const char *path, size_t slack, Look *look) {
-  int f = open(path, O_RDONLY);
+  int f = open_file(path, O_RDONLY, 0);
   if (f < 0) {
     if (errno == ENOENT) return 0;
     fail("%s: %s", path, strerror(errno));
@@ -203,8 +226,8 @@ static int read_and_look(Buf *b, const char *path, size_t slack, Look *look) {
   reserve(b, s.st_size + slack);
   ssize_t n;
   size_t end = b->n + s.st_size;
-  while (b->n < end && (n = read(f, b->p + b->n, end - b->n)) > 0) b->n += n;
-  close(f);
+  while (b->n < end && (n = read_file(f, b->p + b->n, end - b->n)) > 0) b->n += n;
+  close_file(f);
   if (slack) memset(b->p + b->n, 0, slack);
   return 1;
 }
@@ -235,8 +258,8 @@ static void make_folder_of(const char *path) {
 static int open_to_write(const char *path) {
   // Without O_TRUNC: ext4 waits for the disk when a file is emptied and written
   // again, which took 4 times as long as all the rest
-  int f = open(path, O_WRONLY | O_CREAT, 0666);
-  for (int i = 0; f < 0 && errno == ENOENT && i < 100; i++) make_folder_of(path), f = open(path, O_WRONLY | O_CREAT, 0666);
+  int f = open_file(path, O_WRONLY | O_CREAT, 0666);
+  for (int i = 0; f < 0 && errno == ENOENT && i < 100; i++) make_folder_of(path), f = open_file(path, O_WRONLY | O_CREAT, 0666);
   if (f < 0) fail("%s: %s", path, strerror(errno));
   return f;
 }
@@ -244,14 +267,13 @@ static int open_to_write(const char *path) {
 static void write_parts(const char *path, struct iovec *parts, int count, size_t size) { // it changes `parts`
   int f = open_to_write(path);
   while (count) {
-    ssize_t n = writev(f, parts, count < 1024 ? count : 1024);
+    ssize_t n = write_some(f, parts, count < 1024 ? count : 1024);
     if (n < 0) fail("%s: %s", path, strerror(errno));
     for (; count && (size_t)n >= parts->iov_len; count--) n -= parts++->iov_len;
     if (n) parts->iov_base = (char *)parts->iov_base + n, parts->iov_len -= n;
   }
-  struct stat s;
-  if (!fstat(f, &s) && s.st_size > (off_t)size && ftruncate(f, size)) fail("%s: %s", path, strerror(errno));
-  close(f);
+  if (lseek(f, 0, SEEK_END) > (off_t)size && ftruncate(f, size)) fail("%s: %s", path, strerror(errno));
+  close_file(f);
 }
 static void write_file(const char *path, Str content) {
   write_parts(path, &(struct iovec){(char *)content.p, content.n}, content.n > 0, content.n);
@@ -269,8 +291,11 @@ static void push(List *list, Str s) {
 // ---- Finding by name
 
 static uint64_t hash(Str s) {
-  uint64_t h = 1469598103934665603u;
-  for (size_t i = 0; i < s.n; i++) h = (h ^ (unsigned char)s.p[i]) * 1099511628211u;
+  uint64_t h = 1469598103934665603u ^ s.n, part;
+  size_t i = 0;
+  for (; i + 8 <= s.n; i += 8) memcpy(&part, s.p + i, 8), h = (h ^ part) * 0x9E3779B97F4A7C15u, h ^= h >> 32;
+  for (part = 0; i < s.n; i++) part = part << 8 | (unsigned char)s.p[i];
+  h = (h ^ part) * 0x9E3779B97F4A7C15u;
   return h ^ h >> 32;
 }
 

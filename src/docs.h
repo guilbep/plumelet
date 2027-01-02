@@ -65,7 +65,7 @@ static int is_alert(Str line, Str *kind) { // `[!NOTE]`, after the `>`
 
 // The text with its notes as HTML; the same text when it has none
 static Str with_notes(Str source, Buf *out) {
-  if (!memmem(source.p, source.n, "!!! ", 4) && !memmem(source.p, source.n, "???", 3) && !memmem(source.p, source.n, "> [!", 4)) return source;
+  if (!find_text(source.p, source.n, "!!! ", 4) && !find_text(source.p, source.n, "???", 3) && !find_text(source.p, source.n, "> [!", 4)) return source;
   enum { DEEPEST = 16 };
   Note open[DEEPEST];
   int depth = 0, in_alert = 0, found = 0;
@@ -154,7 +154,7 @@ static Str nav_value(Str name, Page *page, int l) {
 typedef struct { int level; Str id, text; size_t at, after; } Heading;
 static int next_heading(Str html, size_t at, Heading *h) { // that has an id
   while (at < html.n) {
-    const char *p = memmem(html.p + at, html.n - at, "<h", 2);
+    const char *p = find_text(html.p + at, html.n - at, "<h", 2);
     if (!p) return 0;
     at = p - html.p;
     Str rest = from(html, at);
@@ -163,7 +163,7 @@ static int next_heading(Str html, size_t at, Heading *h) { // that has an id
     h->level = rest.p[2] - '0';
     Str id = from(rest, 8);
     const char *quote = memchr(id.p, '"', id.n), *open = quote ? memchr(quote, '>', rest.p + rest.n - quote) : NULL;
-    const char close[] = {'<', '/', 'h', rest.p[2], '>'}, *end = open ? memmem(open, rest.p + rest.n - open, close, 5) : NULL;
+    const char close[] = {'<', '/', 'h', rest.p[2], '>'}, *end = open ? find_text(open, rest.p + rest.n - open, close, 5) : NULL;
     if (!end) return 0;
     *h = (Heading){h->level, {id.p, quote - id.p}, {open + 1, end - open - 1}, rest.p - html.p, end + 5 - html.p};
     return 1;
@@ -217,15 +217,24 @@ static int makes_search;
 static Str *search_lines; // by page and language: those that were made now
 
 static void add_json_text(Buf *b, Str s);
+// As one number, of names of 8 letters or less
+#define NAME(a, b, c, d, e, f) ((uint64_t)(a) | (uint64_t)(b) << 8 | (uint64_t)(c) << 16 | (uint64_t)(d) << 24 | (uint64_t)(e) << 32 | (uint64_t)(f) << 40)
 static int is_around_words(Str tag) { // `<b>`, `</b>`: what is next to it is the same word
   if (starts(tag, S("/"))) tag = from(tag, 1);
-  size_t n = 0;
-  while (n < tag.n && letter(tag.p[n])) n++;
-  tag.n = n;
-  static const char *const names[] = {"a", "code", "em", "strong", "del", "span", "b", "i", "kbd", "sub", "sup", "mark", "abbr"};
-  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) if (same(tag, str(names[i]))) return 1;
+  uint64_t name = 0;
+  for (size_t n = 0; n < tag.n && letter(tag.p[n]); n++) {
+    if (n == 6) return 0;
+    name |= (uint64_t)(unsigned char)tag.p[n] << (8 * n);
+  }
+  switch (name) {
+    case NAME('s', 'p', 'a', 'n', 0, 0): case NAME('a', 0, 0, 0, 0, 0): case NAME('c', 'o', 'd', 'e', 0, 0): case NAME('e', 'm', 0, 0, 0, 0):
+    case NAME('s', 't', 'r', 'o', 'n', 'g'): case NAME('d', 'e', 'l', 0, 0, 0): case NAME('b', 0, 0, 0, 0, 0): case NAME('i', 0, 0, 0, 0, 0):
+    case NAME('k', 'b', 'd', 0, 0, 0): case NAME('s', 'u', 'b', 0, 0, 0): case NAME('s', 'u', 'p', 0, 0, 0): case NAME('m', 'a', 'r', 'k', 0, 0):
+    case NAME('a', 'b', 'b', 'r', 0, 0): return 1;
+  }
   return 0;
 }
+#undef NAME
 
 // Copies until what JSON or HTML writes in another way, or a second space; 16
 // characters at a time. Returns how many.
@@ -262,9 +271,14 @@ static void add_search_text(Buf *out, Str html) {
     if (i == html.n) break;
     unsigned char c = html.p[i++];
     if (c == '<') {
-      const char *end = memchr(html.p + i, '>', html.n - i);
-      Str tag = {html.p + i, end ? (size_t)(end - html.p) - i : html.n - i};
-      i += tag.n + (end != NULL);
+      size_t end = i, most = html.n - i > 24 ? i + 24 : html.n; // most are short
+      while (end < most && html.p[end] != '>') end++;
+      if (end == most && end < html.n) {
+        const char *at = memchr(html.p + end, '>', html.n - end);
+        end = at ? (size_t)(at - html.p) : html.n;
+      }
+      Str tag = {html.p + i, end - i};
+      i = end + (end < html.n);
       if (is_around_words(tag)) continue;
       c = ' ';
     } else if (c == '&') {
