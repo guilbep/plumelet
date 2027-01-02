@@ -724,6 +724,21 @@ test("a folder has a feed, in each language", () => {
   assert.match(build(dir).out, /feeds need a `siteUrl`/);
 });
 
+test("of two ways to write the same link, always the same one is told", () => {
+  const links = Array.from(
+    { length: 9 },
+    (_, i) => `[a](${i % 2 ? "#x" : "/b.md#x"}) [b](${i % 2 ? "/c.md" : "c.md"})`,
+  );
+  const { dir, edit } = site({ "src/pages/b.md": links.join(" ") });
+  const told = () => build(dir).out.match(/^ {3}.*$/gm);
+  const first = told();
+  assert.ok(first.some((line) => line.includes('/en/b has no #x (written "#x")')));
+  edit({ "src/pages/about.md": "other" });
+  assert.deepEqual(told(), first);
+  edit({ "src/pages/b.md": links.reverse().join(" ") });
+  assert.deepEqual(told(), first);
+});
+
 test("links to a heading that is not there are told, also when only the other page changed", () => {
   const { dir } = site({
     "src/layouts/main.html":
