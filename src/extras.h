@@ -134,7 +134,7 @@ static void check_redirects(void) {
     if (!is_text(r) || !r->text.n || !starts(r->key, S("/")) || find_text(r->key.p, r->key.n, "..", 2) || memchr(r->key.p, 0, r->key.n)) {
       fail("site.json: a redirect is \"/old\": \"/new\", not \"%.*s\"", ARG(r->key));
     }
-    if (path_index[place_of_path(decoded(r->key))]) fail("site.json: there is a page at %.*s, which cannot be a redirect too", ARG(r->key));
+    if (page_at(decoded(r->key))) fail("site.json: there is a page at %.*s, which cannot be a redirect too", ARG(r->key));
   }
 }
 static Str path_in(Str url) { // without `?` and `#`
@@ -236,7 +236,7 @@ static void make_all_extras(const char *today) {
 
 // ---- What the last build made, in STATE
 //
-//   = 0123456789abcdef 0123456789abcdef    the stamps of what is shared, and then by language
+//   = 0123456789abcdef 0123456789abcdef 0123456789abcdef    when the build started, the stamps of what is shared, and then by language
 //   L dist/en/a.html < a.md\t0123456789abcdef\t0123456789abcdef    a page; L: it lists others, or -
 //                  and when one does, a stamp of what lists show of this page
 //   + robots.txt\t0123456789abcdef    of public/: links to these are left alone
@@ -249,7 +249,7 @@ static Str page_list(void) {
   reserve(&list, page_count * 180);
   int some = 0;
   for (size_t i = 0; i < page_count; i++) for (int l = 0; l < locale_count; l++) some |= pages[i].lists[l];
-  add_char(&list, '='), add_stamp(&list, ' ', shared_stamp);
+  add_char(&list, '='), add_stamp(&list, ' ', started), add_stamp(&list, ' ', shared_stamp);
   for (int l = 0; l < locale_count; l++) add_stamp(&list, ' ', language_stamp[l]);
   add_char(&list, '\n');
   for (size_t i = 0; i < page_count; i++) {
@@ -365,6 +365,23 @@ static void look_at_page(void *unused, size_t i) {
 
 // All pages are made again when one was added, renamed or removed: links to it
 // change. Removed ones are deleted.
+static void name_output(void *with, size_t i) {
+  (void)with;
+  for (int l = 0; l < locale_count; l++) if (pages[i].file[l].n && pages[i].path[l].n) outputs[i * locale_count + l] = output_of(&pages[i], l);
+}
+static struct { Str *lines; char *lists; int is_other; } was; // in STATE; is_other: some line is for another page
+static void compare_line(void *with, size_t i) {
+  (void)with;
+  if (!outputs[i].n) return;
+  Str line = was.lines[i];
+  uint64_t stamp = take_stamp(&line), first_one = take_stamp(&line);
+  if (first_one) fronts_before[i] = stamp, stamp = first_one;
+  char kind = line.n ? *line.p : 0;
+  was.lists[i] = kind == 'L' || kind == 'K' || kind == 'Q', stamps_before[i] = stamp;
+  mistaken_before[i] = kind == '?' || kind == 'Q' ? 1 | OF_LAYOUT : kind == '!' || kind == 'K';
+  if (!(was.lists[i] || mistaken_before[i] || kind == '-') || !goes_past(&line, (Str){line.p, 2}) || !goes_past(&line, outputs[i]) || !goes_past(&line, S(" < ")) ||
+      !same(line, pages[i / locale_count].file[i % locale_count])) SHARE(was.is_other, 1);
+}
 static void compare_with_last(void) {
   size_t each = page_count * locale_count;
   public_files = sorted_files("public", 1);
@@ -373,31 +390,24 @@ static void compare_with_last(void) {
   front_stamps = alloc((each + 1) * sizeof(*stamps)), fronts_before = alloc((each + 1) * sizeof(*stamps));
   made_now = alloc(each + 1), mistaken = alloc(each + 1), mistaken_before = alloc(each + 1);
   outputs = alloc((each + 1) * sizeof(*outputs)), sources = alloc((each + 1) * sizeof(*sources)), fronts = alloc((each + 1) * sizeof(*fronts));
-  for (size_t i = 0; i < page_count; i++) {
-    for (int l = 0; l < locale_count; l++) if (pages[i].file[l].n && pages[i].path[l].n) outputs[i * locale_count + l] = output_of(&pages[i], l);
-  }
+  in_parallel(page_count, 1024, name_output, NULL);
   Buf old = {0};
   struct stat dist;
   if (!read_into(&old, STATE, 0) || stat("dist", &dist)) make_all = 1; // there is nothing to compare with
   read_into(&old, UNFINISHED, 0);
   Str a = as_str(old), first = a.n ? next_line(&a) : S("");
   for (int l = locale_count - 1; l >= 0; l--) remake_language[l] = take_stamp(&first) != language_stamp[l], state_changed |= remake_language[l];
-  if (take_stamp(&first) != shared_stamp || !same(first, S("="))) remake = state_changed = 1;
+  if (take_stamp(&first) != shared_stamp) remake = state_changed = 1;
+  started_before_this = page_count * locale_count > MANY ? take_stamp(&first) : (take_stamp(&first), 0);
+  if (!same(first, S("="))) remake = state_changed = 1;
 
   // The same lines as page_list() would make, but for the stamps?
-  int changed = make_all;
-  char *lists = alloc(each + 1);
-  for (size_t i = 0; i < each && !changed; i++) {
-    if (!outputs[i].n) continue;
-    Str line = next_line(&a);
-    uint64_t stamp = take_stamp(&line), first_one = take_stamp(&line);
-    if (first_one) fronts_before[i] = stamp, stamp = first_one;
-    char kind = line.n ? *line.p : 0;
-    lists[i] = kind == 'L' || kind == 'K' || kind == 'Q', stamps_before[i] = stamp;
-    mistaken_before[i] = kind == '?' || kind == 'Q' ? 1 | OF_LAYOUT : kind == '!' || kind == 'K';
-    changed = !(lists[i] || mistaken_before[i] || kind == '-') || !goes_past(&line, (Str){line.p, 2}) || !goes_past(&line, outputs[i]) || !goes_past(&line, S(" < ")) ||
-              !same(line, pages[i / locale_count].file[i % locale_count]);
-  }
+  was.is_other = make_all, was.lists = alloc(each + 1);
+  was.lines = alloc((each + 1) * sizeof(Str));
+  for (size_t i = 0; i < each && !make_all; i++) if (outputs[i].n) was.lines[i] = next_line(&a);
+  if (!make_all) in_parallel(each, 1024, compare_line, NULL);
+  int changed = was.is_other;
+  char *lists = was.lists;
   for (size_t i = 0; i < public_files.count && !changed; i++) {
     Str line = next_line(&a);
     public_before[i] = take_stamp(&line);
@@ -405,6 +415,7 @@ static void compare_with_last(void) {
   }
   if (changed || a.n) {
     remake = state_changed = 1;
+    memset(stamps_before, 0, each * sizeof(*stamps)), memset(fronts_before, 0, each * sizeof(*stamps)), memset(mistaken_before, 0, each); // may be of others
     List names = {0};
     Str now = page_list();
     for (Str s = old.n ? now : S(""); s.n;) {
