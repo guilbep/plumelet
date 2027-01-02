@@ -42,8 +42,13 @@ const file = () => `${one(["", "blog/"])}${one(["f", "g"])}.${one(["pdf", "svg"]
 const image = () => `${one(["", "blog/", "assets/images/"])}${one(["h", "i"])}.jpg`;
 const text = () => {
   const draft = !random(3);
-  const head = `---\ntitle: T${++count}\ndraft: ${draft}\nlayout: ${one(["main", "list"])}\n---\n`;
-  return `${head}${draft ? "SECRET " : ""}[a](/${page()}.md) [f](/${file()}) ![g](/${file()}) ![h](/${image()}) [i](/${page()}.md#${one(["one", "two"])}) [j](#${one(["one", "two", "top"])})\n${one(["", "", "\n# One\n", "\n# Two\n"])}`;
+  const head = `---\ntitle: T${++count}\ndraft: ${draft}\nlayout: ${one(["main", "list", "plain", "plain"])}\n---\n`;
+  // A page with a link to nothing is always made again: some have only links to headings
+  const links = random(2)
+    ? ""
+    : `[a](/${page()}.md) [f](/${file()}) ![g](/${file()}) ![h](/${image()}) `;
+  const heading = () => one(["one", "two", "top"]);
+  return `${head}${draft ? "SECRET " : ""}${links}[i](/${page()}.md#${heading()}) [j](#${heading()})\n${one(["", "\n# One\n\n## Two\n", "\n# Two\n"])}`;
 };
 const CHANGES = {
   page: () => write(`src/pages/${page()}${one(["", "", ".fr"])}.md`, text()),
@@ -97,6 +102,8 @@ write(
 write("site.json", '{ "search": true }');
 for (const locale of ["en", "fr"]) write(`src/data/${locale}.json`, "{}");
 write("src/layouts/list.html", "{{ each p in pages blog }}{{ p.title }} {{ end }}{{ raw body }}");
+// Pages with this one stay when others change
+write("src/layouts/plain.html", "{{ raw body }}");
 CHANGES.layout();
 for (const path of ["a", "blog/a"]) write(`src/pages/${path}.md`, text());
 
