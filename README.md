@@ -22,7 +22,7 @@ brew install guilbep/plumelet/plumelet
 | Other ways | |
 | - | - |
 | By hand | the [releases](https://github.com/guilbep/plumelet/releases/latest) have `linux-x64`, `linux-arm64` and `macos-arm64`, and `SHA256SUMS` |
-| On CI | a version that stays the same: `curl -fsSL https://raw.githubusercontent.com/guilbep/plumelet/main/install.sh \| PLUMELET_VERSION=0.1.3 PLUMELET_DIR=/usr/local/bin sh` |
+| On CI | a version that stays the same: `curl -fsSL https://raw.githubusercontent.com/guilbep/plumelet/main/install.sh \| PLUMELET_VERSION=0.1.8 PLUMELET_DIR=/usr/local/bin sh` |
 | From here | `./build.sh` makes `build/plumelet`, with a C compiler |
 | Windows | in [WSL](https://learn.microsoft.com/windows/wsl/install), as on Linux |
 
@@ -70,16 +70,28 @@ The same documentation site of 76 pages with both, in January 2027: Zensical 0.1
 
 On a desktop, performance is 100, 100, 79 and 90 with Zensical, and 100 on all four with Plumelet. The middle of 3 runs, both behind the same server with gzip. What makes the difference: smaller images in WebP, diagrams drawn when the site is built, the site's own fonts, and little JavaScript.
 
-| Build, ms | Zensical | Plumelet 0.1.6 | |
+| Build, ms | Zensical | Plumelet 0.1.8 | |
 | - | - | - | - |
-| All pages | 969 | **7.4** | 131x |
-| One page edited | 439 | **3.6** | 122x |
-| Nothing changed | 399 | **3.4** | 117x |
-| The very first, with 27 images to make smaller, in up to 4 sizes | **969** | 1,841 | 0.53x |
-| The very first, with `"images": false` | 969 | **79** | 12x |
+| All pages | 1,012 | **7.1** | 143x |
+| One page edited | 479 | **3.7** | 129x |
+| Nothing changed | 418 | **3.3** | 127x |
+| The very first, with 27 images to make smaller, in up to 4 sizes | **1,012** | 2,132 | 0.47x |
+| The very first, with `"images": false` | 1,012 | **25** | 40x |
 | `plumelet dev`, until the first page is there | | **53** | |
 
 The whole process, the middle of 3 to 31 runs, on 4 cores. Zensical leaves images as they are. Plumelet makes them smaller once, and keeps them in `.plumelet`; `plumelet dev` does not wait for that.
+
+### Very large sites
+
+To find what is slow, we also build sites that nobody has. Small pages, 100 in each folder, on 4 cores:
+
+| | 2,000 pages | 20,000 | 200,000 | 2,000,000 |
+| - | - | - | - | - |
+| Nothing changed | 3.4 ms | 20 ms | 229 ms | 2.9 s |
+| One page edited | 3.6 ms | 22 ms | 263 ms | 3.6 s |
+| First build | 18 ms | 125 ms | 1.7 s | |
+
+Even then it looks at every file, to see whether it changed: that is most of the time. The first build is with the Markdown already in the computer's memory; the first time after a restart, the disk sets the pace. With 2,000,000 pages the files no longer fit in this machine's memory of 16 GB, and making all of them again takes minutes.
 
 ### Cores
 
@@ -162,7 +174,7 @@ GitHub Actions:
     path: .plumelet/cache
     key: images-${{ hashFiles('src/**/*.png', 'src/**/*.jpg', 'src/**/*.jpeg') }}
     restore-keys: images-
-- run: curl -fsSL https://raw.githubusercontent.com/guilbep/plumelet/main/install.sh | PLUMELET_VERSION=0.1.5 PLUMELET_DIR=/usr/local/bin sh
+- run: curl -fsSL https://raw.githubusercontent.com/guilbep/plumelet/main/install.sh | PLUMELET_VERSION=0.1.8 PLUMELET_DIR=/usr/local/bin sh
 - run: plumelet
 ```
 
@@ -176,7 +188,7 @@ build:
     paths: [.plumelet/cache]
   script:
     - apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
-    - curl -fsSL https://raw.githubusercontent.com/guilbep/plumelet/main/install.sh | PLUMELET_VERSION=0.1.5 PLUMELET_DIR=/usr/local/bin sh
+    - curl -fsSL https://raw.githubusercontent.com/guilbep/plumelet/main/install.sh | PLUMELET_VERSION=0.1.8 PLUMELET_DIR=/usr/local/bin sh
     - plumelet
   artifacts:
     paths: [dist]
@@ -338,7 +350,7 @@ The Markdown mostly stays as it is: notes with `!!!` and `???`, tables, lists to
 2. Copy what is in `docs/` to `my-docs/src/pages`.
 3. The menu comes from the folders. For another order, write `nav` into `routes.config.json`: a page is `{ "key": "guide/install", "title": "Install" }`, its file without `.md`, and a section is `{ "section": "Guide", "pages": [ … ] }`. Two levels deep.
 4. In `site.json`, `"folders": true` keeps addresses as `/guide/install/`. `"diagrams": true` and `"highlight": true` are the same as there.
-5. `plumelet my-docs` names links, headings and images that lead nowhere. Links to a heading with a sign in it change: "AI & tools" is `#ai--tools`, as on GitHub, and not `#ai-tools`.
+5. `plumelet my-docs` names links, headings and images that lead nowhere. A link in a layout is named once, with the layout. Links to a heading with a sign in it change: "AI & tools" is `#ai--tools`, as on GitHub, and not `#ai-tools`.
 
 | Zensical | Plumelet |
 | - | - |
