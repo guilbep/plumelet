@@ -15,7 +15,8 @@ static int leads_to_file(Str path) {
 static int by_link(const void *a, const void *b) {
   const Str *x = a, *y = b; // path, link, file, and which page is being made
   int order = compare(x[0], y[0]);
-  return order ? order : compare(x[2], y[2]);
+  if (!order) order = compare(x[2], y[2]);
+  return order ? order : compare(x[1], y[1]);
 }
 
 // Returns how many there are

@@ -23,7 +23,8 @@ static int by_target(const void *a, const void *b) {
   const Anchor *x = a, *y = b;
   if (x->to != y->to) return x->to < y->to ? -1 : 1;
   int order = compare(x->id, y->id);
-  return order ? order : (x->from > y->from) - (x->from < y->from);
+  if (!order) order = (x->from > y->from) - (x->from < y->from);
+  return order ? order : compare(x->written, y->written); // or chance says which of two is told
 }
 
 static Anchor *anchors;
@@ -107,7 +108,7 @@ static void check_anchors(Worker *workers, int count, List *problems) {
     Str file = pages[a->from / locale_count].file[a->from % locale_count], last = file;
     for (; i < anchor_count && anchors[i].to == a->to && same(anchors[i].id, a->id); i++) {
       Anchor *b = &anchors[i];
-      if (i + 1 == anchor_count || anchors[i + 1].from != b->from || !same(anchors[i + 1].id, b->id) || anchors[i + 1].to != b->to) {
+      if (b == a || b[-1].from != b->from) { // the first of those in a page: that is the one that is told
         add(&lines, outputs[b->from]), add_char(&lines, '\t'), add(&lines, outputs[b->to]), add_char(&lines, '\t');
         add(&lines, b->id), add_char(&lines, '\t'), add(&lines, b->written), add_char(&lines, '\n');
       }
