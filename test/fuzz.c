@@ -15,6 +15,7 @@ static const char *PARTS[] = {
   "[a *b*](x.html#y)", "[`c`](https://example.com/a_b)", "![img](a.png)", "|", "| ", " |", "\n| a | b |\n| - | - |\n| c | d |\n", "\n|---|---|\n", "| **x** | `y` |\n",
   "&", "&amp;", "<", ">", "<b>", "</b>", "\"", "'", "\\", "\\*", "!", "!", ":", "http://a.b", "https://example.com", "www.a.b", "me@a.b", "@", "---", "===", "\n---\n",
   ".", ",", ";", "?", "%", "$", "/", "=", "^", "{", "}", "[ ] ", "[x] ", "\r", "[a]: b\n", "[a]", "[x\ny](z)", "<!", "<!--", "-->", "\n<!-- ", "\n<![CDATA[", "]]>", "<?", "?>", "\n<pre>", "</pre>", "\n<div>\n", "\n  ", "\n   x", "é", " a", "a ",
+  "<a href=\"", "<a href=\"x\">", "</a>", "\n<div><a href=\"",
 };
 static const char *PLAIN[] = {
   "word ", "Some words, and more. ", "a (b) ", "it's 42 % ", "Été — ", "*em* ", "**strong** ", "`code` ", "[link](page.md) ", "[a b](https://example.com/x) ",
@@ -32,6 +33,7 @@ static const char *OPEN[] = { // what can stay open over empty lines, and what i
   "word", "a", " ", "  ", "\n", "\n", "\n", "\n\n", "\n\n", "\n  ", "\n    ", "\n\t", "\n      ", "\n- ", "\n  - ", "\n1. ", "\n> ",
   "```", "\n```\n", "\n```js\n", "~~~", "\n~~~\n", "````", "`", "<!", "<!--", "-->", "<![CDATA[", "]]>", "<?", "?>", ">", "<", "<b>",
   "<pre>", "</pre>", "<script>", "</script>", "<prefix>", "<div>", "</div>", "| a | b |\n", "| - | - |\n", "\n| c |", "[x\ny](z)", "**", "*", "#", "---", ".", "\\",
+  "<a href=\"", "<a href=\"x\">", "</a>", "\"", "\n<div><a href=\"",
 };
 #define COUNT (sizeof(PARTS) / sizeof(*PARTS))
 

@@ -1203,6 +1203,26 @@ test("lists of pages, newest first, follow their pages", () => {
   assert.match(page("en/news.html"), /\[Old &amp; new 2026-01-01 [^\]]*\]\[Newer/);
 });
 
+test("HTML that forgets to end a link", () => {
+  const pages = {
+    end: '<div><a href="x\n',
+    text: '<div><a href="x\n\nMore\n',
+    inner: '<div><a href="https://a.b"><a href="y\n',
+    title: "<div><h2\u0001x\n",
+    open: 'a <a href="/en/end">one [two](text.md) [three](text.md)\n',
+  };
+  const { dir, page } = site(
+    Object.fromEntries(
+      Object.entries(pages).map(([name, text]) => [`src/pages/${name}.md`, `# A\n\n${text}`]),
+    ),
+  );
+  build(dir);
+  assert.match(page("en/open.html"), /<a href="\/en\/end">one two <a href="\/en\/text">three<\/a>/);
+  for (const [name, text] of Object.entries(pages)) {
+    assert.ok(page(`en/${name}.html`).includes(text.split(" [")[0].split("\n")[0]), name);
+  }
+});
+
 test("a page that only has another text leaves the lists alone", () => {
   const { dir, page, edit } = site({
     "src/pages/news.html":
