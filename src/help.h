@@ -49,6 +49,8 @@ static const char HELP_SITE[] =
   "      { \"section\": \"Guide\", \"pages\": [{ \"key\": \"start\", \"title\": \"Start\" }] }\n"
   "    ]\n"
   "  }\n\n"
+  "{ \"section\": \"Guide\", \"folder\": \"guide\" } takes the pages of a folder, and\n"
+  "{ \"folder\": \".\" } all of them. Then `order: 1` in a page puts it first.\n"
   "A page that is not in there is at the address of its file, and not in the menu.\n";
 
 static const char HELP_TEMPLATES[] =
@@ -129,6 +131,7 @@ static const char HELP_MARKDOWN[] =
   "  draft: true                          only in `plumelet dev`\n"
   "  layout: wide                         src/layouts/wide.html\n"
   "  date: 2027-01-31                     orders {{ each p in pages blog }}\n"
+  "  order: 1                             its place, in a menu from folders\n"
   "  tags: [a, b]                         {{ page.tags }} is `a, b`\n"
   "  hero:\n"
   "    image: cat.jpg                     {{ page.hero.image }}\n"

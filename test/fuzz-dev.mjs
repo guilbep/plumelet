@@ -39,7 +39,7 @@ const QUIET =
 let count = 0;
 const text = () =>
   one([
-    () => `# Title ${++count}\n\n[a](a.md) [b](/b/c)\n`,
+    () => `${one(["", "---\norder: 1\n---\n"])}# Title ${++count}\n\n[a](a.md) [b](/b/c)\n`,
     () => `[f](/${file()}) ![g](/${file()}) ${++count}\n`,
     () =>
       `---\ntitle: T${++count}\ndate: 20${10 + random(80)}\nlayout: ${one(["main", "list"])}\n---\ntext\n`,
@@ -86,7 +86,7 @@ const CHANGES = {
   layout: () =>
     write(
       "src/layouts/main.html",
-      `<title>{{ title }}</title>${++count}{{ raw body }}${random(2) ? '<img src="/f.svg">' : ""}`,
+      `<title>{{ title }}</title>${++count}{{ each m in menu }}{{ m.title }} {{ end }}{{ raw body }}${random(2) ? '<img src="/f.svg">' : ""}`,
     ),
   tag: () =>
     write(
@@ -137,7 +137,10 @@ const CHANGES = {
   anotherBuild: () => spawnSync(program, [site]),
 };
 
-write("routes.config.json", '{ "basePath": { "en": "/en", "fr": "/fr" } }');
+write(
+  "routes.config.json",
+  '{ "basePath": { "en": "/en", "fr": "/fr" }, "routes": [{ "folder": "." }] }',
+);
 write("src/data/en.json", '{ "k0": "0", "k1": "1", "k2": "2", "k3": "3" }');
 write(
   "src/layouts/list.html",

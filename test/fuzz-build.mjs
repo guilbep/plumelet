@@ -42,7 +42,7 @@ const file = () => `${one(["", "blog/"])}${one(["f", "g"])}.${one(["pdf", "svg"]
 const image = () => `${one(["", "blog/", "assets/images/"])}${one(["h", "i"])}.jpg`;
 const text = () => {
   const draft = !random(3);
-  const head = `---\ntitle: T${++count}\ndraft: ${draft}\ntags: [${Array.from({ length: random(4) }, () => one(["x", "Two words", "two words", "é", "C#", "?"])).join(", ")}]\nlayout: ${one(["main", "list", "plain", "plain"])}\n---\n`;
+  const head = `---\ntitle: T${++count}\ndraft: ${draft}\n${one(["", "", `order: ${random(4)}\n`])}tags: [${Array.from({ length: random(4) }, () => one(["x", "Two words", "two words", "é", "C#", "?"])).join(", ")}]\nlayout: ${one(["main", "list", "plain", "plain"])}\n---\n`;
   // A page with a link to nothing is always made again: some have only links to headings
   const links = random(2)
     ? ""
@@ -88,25 +88,33 @@ const CHANGES = {
       `{{ layout ${one(["main", "plain"])} }}${++count}{{ tag }}{{ each p in tagged tag }}{{ p.title }} {{ end }}`,
     ),
   state: () =>
-    fs.rmSync(join(site, ".plumelet", one(["linked", "drafts", "tags"])), { force: true }),
+    fs.rmSync(join(site, ".plumelet", one(["linked", "drafts", "briefs"])), { force: true }),
+  routes: () =>
+    write(
+      "routes.config.json",
+      JSON.stringify({
+        basePath: { en: "/en", fr: "/fr" },
+        routes: one([
+          [
+            {
+              section: "S",
+              pages: [
+                { key: "blog/a", title: "A" },
+                { key: "b", title: "B" },
+              ],
+            },
+          ],
+          [{ folder: "." }],
+          [{ section: "B", folder: "blog", pages: [{ key: "a", title: "A" }] }, { folder: "b" }],
+        ]),
+      }),
+    ),
   nothing: () => {},
 };
-write(
-  "routes.config.json",
-  JSON.stringify({
-    basePath: { en: "/en", fr: "/fr" },
-    routes: [
-      {
-        section: "S",
-        pages: [
-          { key: "blog/a", title: "A" },
-          { key: "b", title: "B" },
-        ],
-      },
-    ],
-  }),
-);
+CHANGES.routes();
 write("site.json", '{ "search": true, "siteUrl": "https://x.y", "feeds": ["blog"] }');
+for (const folder of ["blog", "b"])
+  fs.mkdirSync(join(site, "src/pages", folder), { recursive: true });
 for (const locale of ["en", "fr"]) write(`src/data/${locale}.json`, "{}");
 write("src/layouts/list.html", "{{ each p in pages blog }}{{ p.title }} {{ end }}{{ raw body }}");
 // Pages with this one stay when others change
