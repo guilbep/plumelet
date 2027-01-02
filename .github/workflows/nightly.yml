@@ -1,0 +1,56 @@
+# What takes too long for each change: two minutes of each random test, and all
+# kinds of images. Actions > Nightly > Run workflow starts it too, with more
+# seconds if you like. What fails becomes an issue, or a comment on the open one.
+name: Nightly
+on:
+  schedule:
+    - cron: '17 2 * * *' # 02:17 UTC
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds for each random test
+        default: '120'
+  pull_request: # to see that it works
+    paths: [.github/workflows/nightly.yml]
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node test/all.mjs "$SECONDS_EACH"
+        env:
+          SECONDS_EACH: ${{ inputs.seconds || (github.event_name == 'pull_request' && '30') || '120' }}
+      - name: Speed
+        run: node test/bench.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+
+  tell:
+    needs: test
+    if: failure() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The nightly tests fail
+          TEXT: "On ${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          open=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title --jq ".[] | select(.title == \"$TITLE\").number" | head -1)
+          if [ -n "$open" ]; then gh issue comment "$open" --body "$TEXT"
+          else gh issue create --title "$TITLE" --body "$TEXT"; fi

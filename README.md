@@ -468,3 +468,5 @@ Change `VERSION` in `src/plumelet.c` in a pull request. Once it is merged: *Acti
 `npm ci` installs what the tests compare with. Then `./build.sh`, and `npm test`. With [tcc](https://bellard.org/tcc/), `./build.sh dev` compiles all of it in 30 ms, to try things.
 
 After a change that is meant to change pages, `UPDATE=1 node test/cases.mjs` writes `test/cases/*.html` again: git then shows what is different. `npm run browser` needs Chrome.
+
+`npm run all` is what a pull request gets: both builds, and all tests side by side, with three seconds for each random one. That takes about a minute. `npm run all 60 fuzz` gives a minute to those with `fuzz` in their name. [Every night](.github/workflows/nightly.yml) each gets two minutes, on Linux, ARM and macOS, and the images are compared in all kinds; what it finds becomes an issue.

@@ -1,6 +1,6 @@
 // node test/images.mjs [seconds] [program] [images…]: images of every kind come
 // out right, and about as small as the plugin's sharp makes them. Then broken
-// ones, for some seconds: no crash.
+// ones, for some seconds: no crash. QUICK=1 leaves out most of the large images.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -166,7 +166,10 @@ const check = async (name, original) => {
     compared++;
   }
 };
-for (const [name, image] of Object.entries(cases)) await check(name, await image.toBuffer());
+for (const [name, image] of Object.entries(cases)) {
+  if (process.env.QUICK && /^large-(profile|gray|turned|alpha)/.test(name)) continue;
+  await check(name, await image.toBuffer());
+}
 
 // Tiny, and says that it has 182 million pixels
 const huge = await flat(400, 277).jpeg().toBuffer();

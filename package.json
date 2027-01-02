@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/test.mjs test/cases.mjs",
+    "all": "node test/all.mjs",
     "browser": "node --test test/browser.mjs",
     "lint": "oxlint --deny-warnings src test bench && oxfmt --check src/*.mjs test/*.mjs bench/*.mjs"
   },
