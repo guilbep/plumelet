@@ -443,7 +443,7 @@ In `vendor/` is code of others, part of the program:
 | | | |
 | - | - | - |
 | [md4c](https://github.com/mity/md4c) 0.5.3 | MIT | Markdown that the fast converter leaves alone. A few lines changed: look for "changed for this project". |
-| [libwebp](https://chromium.googlesource.com/webm/libwebp) 1.6.0 | BSD | makes WebP: the encoder alone |
+| [libwebp](https://chromium.googlesource.com/webm/libwebp) 1.6.0 | BSD | makes WebP: the encoder alone. Its trellis is another one: look for "Changed for this project". |
 | [libdeflate](https://github.com/ebiggers/libdeflate) 1.27 | MIT | packs PNG |
 | [stb_image](https://github.com/nothings/stb) 2.34 | public domain | reads PNG and JPEG |
 

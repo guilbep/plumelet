@@ -562,28 +562,6 @@ static void AddScore(VP8ModeScore* WEBP_RESTRICT const dst,
 //------------------------------------------------------------------------------
 // Performs trellis-optimized quantization.
 
-// Trellis node
-typedef struct {
-  int8_t prev;            // best previous node
-  int8_t sign;            // sign of coeff_i
-  int16_t level;          // level
-} Node;
-
-// Score state
-typedef struct {
-  score_t score;          // partial RD score
-  const uint16_t* costs;  // shortcut to cost tables
-} ScoreState;
-
-// If a coefficient was quantized to a value Q (using a neutral bias),
-// we test all alternate possibilities between [Q-MIN_DELTA, Q+MAX_DELTA]
-// We don't test negative values though.
-#define MIN_DELTA 0   // how much lower level to try
-#define MAX_DELTA 1   // how much higher
-#define NUM_NODES (MIN_DELTA + 1 + MAX_DELTA)
-#define NODE(n, l) (nodes[(n)][(l) + MIN_DELTA])
-#define SCORE_STATE(n, l) (score_states[n][(l) + MIN_DELTA])
-
 static WEBP_INLINE void SetRDScore(int lambda, VP8ModeScore* const rd) {
   rd->score = (rd->R + rd->H) * lambda + RD_DISTO_MULT * (rd->D + rd->SD);
 }
@@ -596,6 +574,14 @@ static WEBP_INLINE score_t RDScoreTrellis(int lambda, score_t rate,
 // Coefficient type.
 enum { TYPE_I16_AC = 0, TYPE_I16_DC = 1, TYPE_CHROMA_A = 2, TYPE_I4_AC = 3 };
 
+// Changed for this project: the same choices as libwebp's own, in less time. Of
+// each coefficient, two levels are tried: the quantized one, and the one above
+// when it is as near. Both come from one multiplication of 16 bits: half of it is
+// the level, and when it is odd the next one is as near. What a step costs only
+// depends on those, so that is worked out first. What is left is to add and to
+// take the smaller, without a branch that the processor would guess wrong.
+#define OUT_OF_REACH (MAX_COST >> 1)
+#define PICK(is, a, b) (__builtin_expect_with_probability(is, 1, 0.5) ? (a) : (b))
 static int TrellisQuantizeBlock(const VP8Encoder* WEBP_RESTRICT const enc,
                                 int16_t in[16], int16_t out[16],
                                 int ctx0, int coeff_type,
@@ -605,170 +591,96 @@ static int TrellisQuantizeBlock(const VP8Encoder* WEBP_RESTRICT const enc,
   CostArrayPtr const costs =
       (CostArrayPtr)enc->proba.remapped_costs[coeff_type];
   const int first = (coeff_type == TYPE_I16_AC) ? 1 : 0;
-  Node nodes[16][NUM_NODES];
-  ScoreState score_states[2][NUM_NODES];
-  ScoreState* ss_cur = &SCORE_STATE(0, MIN_DELTA);
-  ScoreState* ss_prev = &SCORE_STATE(1, MIN_DELTA);
-  int best_path[3] = {-1, -1, -1};   // store best-last/best-level/best-previous
-  score_t best_score;
-  int n, m, p, last;
+  const int last_proba = probas[VP8EncBands[first]][ctx0][0];
+  uint16_t size[16], coeffs[16], twice[16];
+  int16_t levels[16], was[16];
+  uint8_t from[16][2];    // the best before each: 0 or 1
+  int n, j, last, nz = 0, best = -1;    // best: 2 * n, + 1 for the one above
+  score_t low, above, best_score;       // so far, with the level and the one above
+  const uint16_t *low_costs, *above_costs;
 
-  {
-    score_t cost;
-    const int thresh = mtx->q[1] * mtx->q[1] / 4;
-    const int last_proba = probas[VP8EncBands[first]][ctx0][0];
-
-    // compute the position of the last interesting coefficient
-    last = first - 1;
-    for (n = 15; n >= first; --n) {
-      const int j = kZigzag[n];
-      const int err = in[j] * in[j];
-      if (err > thresh) {
-        last = n;
-        break;
-      }
-    }
-    // we don't need to go inspect up to n = 16 coeffs. We can just go up
-    // to last + 1 (inclusive) without losing much.
-    if (last < 15) ++last;
-
-    // compute 'skip' score. This is the max score one can do.
-    cost = VP8BitCost(0, last_proba);
-    best_score = RDScoreTrellis(lambda, cost, 0);
-
-    // initialize source node.
-    for (m = -MIN_DELTA; m <= MAX_DELTA; ++m) {
-      const score_t rate = (ctx0 == 0) ? VP8BitCost(1, last_proba) : 0;
-      ss_cur[m].score = RDScoreTrellis(lambda, rate, 0);
-      ss_cur[m].costs = costs[first][ctx0];
-    }
+  for (j = 0; j < 16; ++j) {
+    size[j] = in[j] < 0 ? -in[j] : in[j];
+    coeffs[j] = size[j] + mtx->sharpen[j];
+    twice[j] = ((uint32_t)coeffs[j] * mtx->iq[j]) >> (QFIX - 1);
   }
+  // Not further than one after the last coefficient of interest
+  for (last = 15; last >= first && size[kZigzag[last]] <= mtx->q[1] / 2; --last) {}
+  if (last < first && twice[kZigzag[first]] == 0) {
+    memset(in + first, 0, (16 - first) * sizeof(*in));
+    memset(out + first, 0, (16 - first) * sizeof(*out));
+    return 0;
+  }
+  if (last < 15) ++last;
 
-  // traverse trellis.
+  best_score = (score_t)VP8BitCost(0, last_proba) * lambda;   // all skipped
+  low = above = ctx0 == 0 ? (score_t)VP8BitCost(1, last_proba) * lambda : 0;
+  low_costs = above_costs = costs[first][ctx0];
+
   for (n = first; n <= last; ++n) {
-    const int j = kZigzag[n];
-    const uint32_t Q  = mtx->q[j];
-    const uint32_t iQ = mtx->iq[j];
-    const uint32_t B = BIAS(0x00);     // neutral bias
-    // note: it's important to take sign of the _original_ coeff,
-    // so we don't have to consider level < 0 afterward.
-    const int sign = (in[j] < 0);
-    const uint32_t coeff0 = (sign ? -in[j] : in[j]) + mtx->sharpen[j];
-    int level0 = QUANTDIV(coeff0, iQ, B);
-    int thresh_level = QUANTDIV(coeff0, iQ, BIAS(0x80));
-    if (thresh_level > MAX_LEVEL) thresh_level = MAX_LEVEL;
-    if (level0 > MAX_LEVEL) level0 = MAX_LEVEL;
-
-    {   // Swap current and previous score states
-      ScoreState* const tmp = ss_cur;
-      ss_cur = ss_prev;
-      ss_prev = tmp;
+    int level, level1, v, v1, value, value1, odd;
+    score_t a, b, cost, cost1, end, end1, score, score1;
+    j = kZigzag[n];
+    odd = twice[j] & 1;
+    level = twice[j] >> 1;
+    if (level >= MAX_LEVEL) level = MAX_LEVEL, odd = 0;
+    level1 = level + odd;
+    levels[n] = level;
+    v = level > MAX_VARIABLE_LEVEL ? MAX_VARIABLE_LEVEL : level;
+    v1 = level1 > MAX_VARIABLE_LEVEL ? MAX_VARIABLE_LEVEL : level1;
+    // The square of what is lost, less that of all
+    value = level * mtx->q[j];
+    value1 = level1 * mtx->q[j];
+    cost = (score_t)VP8LevelFixedCosts[level] * lambda +
+           RD_DISTO_MULT * (score_t)(kWeightTrellis[j] * (value * (value - 2 * coeffs[j])));
+    cost1 = (score_t)VP8LevelFixedCosts[level1] * lambda +
+            RD_DISTO_MULT * (score_t)(kWeightTrellis[j] * (value1 * (value1 - 2 * coeffs[j]))) +
+            ((score_t)(odd - 1) & OUT_OF_REACH);
+    end = end1 = 0;       // as the last one; a zero is none
+    if (n < 15) {
+      const uint8_t (*const ends)[NUM_PROBAS] = probas[VP8EncBands[n + 1]];
+      end = (score_t)VP8EntropyCost[ends[level > 2 ? 2 : level][0]] * lambda;
+      end1 = (score_t)VP8EntropyCost[ends[level1 > 2 ? 2 : level1][0]] * lambda;
     }
+    end += (score_t)(level != 0) - 1 & OUT_OF_REACH;
 
-    // test all alternate level values around level0.
-    for (m = -MIN_DELTA; m <= MAX_DELTA; ++m) {
-      Node* const cur = &NODE(n, m);
-      const int level = level0 + m;
-      const int ctx = (level > 2) ? 2 : level;
-      const int band = VP8EncBands[n + 1];
-      score_t base_score;
-      score_t best_cur_score;
-      int best_prev;
-      score_t cost, score;
-
-      ss_cur[m].costs = costs[n + 1][ctx];
-      if (level < 0 || level > thresh_level) {
-        ss_cur[m].score = MAX_COST;
-        // Node is dead.
-        continue;
-      }
-
-      {
-        // Compute delta_error = how much coding this level will
-        // subtract to max_error as distortion.
-        // Here, distortion = sum of (|coeff_i| - level_i * Q_i)^2
-        const int new_error = coeff0 - level * Q;
-        const int delta_error =
-            kWeightTrellis[j] * (new_error * new_error - coeff0 * coeff0);
-        base_score = RDScoreTrellis(lambda, 0, delta_error);
-      }
-
-      // Inspect all possible non-dead predecessors. Retain only the best one.
-      // The base_score is added to all scores so it is only added for the final
-      // value after the loop.
-      cost = VP8LevelCost(ss_prev[-MIN_DELTA].costs, level);
-      best_cur_score =
-          ss_prev[-MIN_DELTA].score + RDScoreTrellis(lambda, cost, 0);
-      best_prev = -MIN_DELTA;
-      for (p = -MIN_DELTA + 1; p <= MAX_DELTA; ++p) {
-        // Dead nodes (with ss_prev[p].score >= MAX_COST) are automatically
-        // eliminated since their score can't be better than the current best.
-        cost = VP8LevelCost(ss_prev[p].costs, level);
-        // Examine node assuming it's a non-terminal one.
-        score = ss_prev[p].score + RDScoreTrellis(lambda, cost, 0);
-        if (score < best_cur_score) {
-          best_cur_score = score;
-          best_prev = p;
-        }
-      }
-      best_cur_score += base_score;
-      // Store best finding in current node.
-      cur->sign = sign;
-      cur->level = level;
-      cur->prev = best_prev;
-      ss_cur[m].score = best_cur_score;
-
-      // Now, record best terminal node (and thus best entry in the graph).
-      if (level != 0 && best_cur_score < best_score) {
-        const score_t last_pos_cost =
-            (n < 15) ? VP8BitCost(0, probas[band][ctx][0]) : 0;
-        const score_t last_pos_score = RDScoreTrellis(lambda, last_pos_cost, 0);
-        score = best_cur_score + last_pos_score;
-        if (score < best_score) {
-          best_score = score;
-          best_path[0] = n;                     // best eob position
-          best_path[1] = m;                     // best node index
-          best_path[2] = best_prev;             // best predecessor
-        }
-      }
+    a = low + (score_t)low_costs[v] * lambda;
+    b = above + (score_t)above_costs[v] * lambda;
+    from[n][0] = b < a;
+    score = PICK(b < a, b, a) + cost;
+    a = low + (score_t)low_costs[v1] * lambda;
+    b = above + (score_t)above_costs[v1] * lambda;
+    from[n][1] = b < a;
+    score1 = PICK(b < a, b, a) + cost1;
+    low = score, above = score1;
+    score += end, score1 += end1;
+    best = PICK(score < best_score, 2 * n, best);
+    best_score = PICK(score < best_score, score, best_score);
+    best = PICK(score1 < best_score, 2 * n + 1, best);
+    best_score = PICK(score1 < best_score, score1, best_score);
+    if (n < 15) {
+      low_costs = costs[n + 1][level > 2 ? 2 : level];
+      above_costs = costs[n + 1][level1 > 2 ? 2 : level1];
     }
   }
 
-  // Fresh start
-  // Beware! We must preserve in[0]/out[0] value for TYPE_I16_AC case.
-  if (coeff_type == TYPE_I16_AC) {
-    memset(in + 1, 0, 15 * sizeof(*in));
-    memset(out + 1, 0, 15 * sizeof(*out));
-  } else {
-    memset(in, 0, 16 * sizeof(*in));
-    memset(out, 0, 16 * sizeof(*out));
-  }
-  if (best_path[0] == -1) {
-    return 0;  // skip!
-  }
-
-  {
-    // Unwind the best path.
-    // Note: best-prev on terminal node is not necessarily equal to the
-    // best_prev for non-terminal. So we patch best_path[2] in.
-    int nz = 0;
-    int best_node = best_path[1];
-    n = best_path[0];
-    NODE(n, best_node).prev = best_path[2];   // force best-prev for terminal
-
-    for (; n >= first; --n) {
-      const Node* const node = &NODE(n, best_node);
-      const int j = kZigzag[n];
-      out[n] = node->sign ? -node->level : node->level;
-      nz |= node->level;
+  // The first one stays as it is for TYPE_I16_AC
+  memcpy(was, in, sizeof(was));
+  memset(in + first, 0, (16 - first) * sizeof(*in));
+  memset(out + first, 0, (16 - first) * sizeof(*out));
+  if (best >= 0) {
+    int m = best & 1;
+    for (n = best >> 1; n >= first; --n) {
+      const int level = levels[n] + m;
+      j = kZigzag[n];
+      out[n] = was[j] < 0 ? -level : level;
       in[j] = out[n] * mtx->q[j];
-      best_node = node->prev;
+      nz |= level;
+      m = from[n][m];
     }
-    return (nz != 0);
   }
+  return (nz != 0);
 }
-
-#undef NODE
 
 //------------------------------------------------------------------------------
 // Performs: difference, transform, quantize, back-transform, add

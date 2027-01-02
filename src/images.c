@@ -907,20 +907,22 @@ static int webp_writer(const uint8_t *data, size_t n, const WebPPicture *picture
   return !((Out *)picture->custom_ptr)->failed;
 }
 
-// `to`: how wide it has to be; 0: as it is
-static Bytes write_webp(const uint8_t *pixels, int width, int height, int channels, int lossless, int to) {
+static int webp_picture(WebPPicture *picture, const uint8_t *pixels, int width, int height, int channels, int lossless) {
+  if (width > WEBP_MAX_DIMENSION || height > WEBP_MAX_DIMENSION || !WebPPictureInit(picture)) return 0;
+  picture->use_argb = lossless;
+  picture->width = width, picture->height = height;
+  return channels == 4 ? WebPPictureImportRGBA(picture, pixels, width * 4) : WebPPictureImportRGB(picture, pixels, width * 3);
+}
+// `to`: how wide it has to be; 0: as it is. Frees the picture.
+static Bytes write_webp(WebPPicture *picture, int lossless, int to) {
   Out out = {0};
   WebPConfig config;
-  WebPPicture picture;
-  if (width > WEBP_MAX_DIMENSION || height > WEBP_MAX_DIMENSION || !WebPConfigInit(&config) || !WebPPictureInit(&picture)) return (Bytes){0};
+  int ok = WebPConfigInit(&config);
   config.quality = 75, config.method = 6;
   if (lossless) WebPConfigLosslessPreset(&config, 6);
-  picture.use_argb = lossless;
-  picture.width = width, picture.height = height;
-  picture.writer = webp_writer, picture.custom_ptr = &out;
-  int ok = channels == 4 ? WebPPictureImportRGBA(&picture, pixels, width * 4) : WebPPictureImportRGB(&picture, pixels, width * 3);
-  ok = ok && (!to || WebPPictureRescale(&picture, to, 0)) && WebPEncode(&config, &picture);
-  WebPPictureFree(&picture);
+  picture->writer = webp_writer, picture->custom_ptr = &out;
+  ok = ok && (!to || WebPPictureRescale(picture, to, 0)) && WebPEncode(&config, picture);
+  WebPPictureFree(picture);
   if (!ok || out.failed) { free(out.p); return (Bytes){0}; }
   return (Bytes){out.p, out.n};
 }
@@ -956,10 +958,13 @@ int webp_size(const uint8_t *p, size_t n, int *width, int *height) {
 
 // ---- All of it
 
-typedef struct { const uint8_t *pixels; int width, height, channels, to, apart, done; pthread_t id; Bytes made; } Webp;
+// All sizes start from one picture, as its colours take a while to work out
+typedef struct { const WebPPicture *picture; int to, apart, done; pthread_t id; Bytes made; } Webp;
 static void *make_webp(void *arg) {
   Webp *w = arg;
-  w->made = write_webp(w->pixels, w->width, w->height, w->channels, 0, w->to);
+  WebPPicture own;
+  // libwebp writes to a picture with an alpha channel
+  if (w->picture->a ? WebPPictureCopy(w->picture, &own) : w->picture->y && WebPPictureView(w->picture, 0, 0, w->picture->width, w->picture->height, &own)) w->made = write_webp(&own, 0, w->to);
   return NULL;
 }
 static void start_webp(Webp *w, int apart) { // libwebp takes little of the stack, but macOS gives 512 KB
@@ -979,7 +984,7 @@ static Bytes finish_webp(Webp *w) {
 static void start_sized(Webp *sized, Webp all, int apart) {
   for (int i = 0; i < SIZES; i++) {
     sized[i] = all, sized[i].to = WIDTHS[i];
-    if (WIDTHS[i] <= all.width * 0.8) start_webp(&sized[i], apart);
+    if (WIDTHS[i] <= all.picture->width * 0.8) start_webp(&sized[i], apart);
     else sized[i].to = 0;
   }
 }
@@ -998,6 +1003,7 @@ int image_shrink(const uint8_t *data, size_t size, int apart, int only_webp, Shr
   *made = (Shrunk){0};
   Bytes *same_kind = &made->same_kind, *webp = &made->webp;
   Webp sized[SIZES];
+  WebPPicture picture = {0};
   Extra extra = {.orientation = 1};
   Out bare = {0};
   int is_png = size > 8 && !memcmp(data, PNG_START, 8), width, height, channels, done = 0;
@@ -1018,7 +1024,8 @@ int image_shrink(const uint8_t *data, size_t size, int apart, int only_webp, Shr
   size_t count = pixels ? (size_t)width * height : 0;
 
   if (pixels && is_jpeg) {
-    Webp lossy = {.pixels = pixels, .width = width, .height = height, .channels = 3};
+    Webp lossy = {.picture = &picture};
+    if (channels == 3 && !webp_picture(&picture, pixels, width, height, 3, 0)) WebPPictureFree(&picture);
     start_webp(&lossy, apart && channels == 3);
     if (channels == 3) start_sized(sized, lossy, apart);
     int is_used = !only_webp || channels != 3 || !finish_webp(&lossy).n;
@@ -1033,7 +1040,7 @@ int image_shrink(const uint8_t *data, size_t size, int apart, int only_webp, Shr
       uint8_t *grey = pixels;
       if ((pixels = malloc(count * 3))) for (size_t i = 0; i < count; i++) pixels[3 * i] = pixels[3 * i + 1] = pixels[3 * i + 2] = grey[i];
       free(grey);
-      lossy.pixels = pixels;
+      if (pixels && !webp_picture(&picture, pixels, width, height, 3, 0)) WebPPictureFree(&picture);
       if (pixels) start_sized(sized, lossy, apart);
     }
     if (pixels) *webp = with_profile(finish_webp(&lossy), &extra.profile, width, height), finish_sized(sized, &extra.profile, made);
@@ -1045,7 +1052,8 @@ int image_shrink(const uint8_t *data, size_t size, int apart, int only_webp, Shr
       opaque &= p[3] == 255;
       grey &= p[0] == p[1] && p[1] == p[2];
     }
-    Webp lossy = {.pixels = pixels, .width = width, .height = height, .channels = 4};
+    Webp lossy = {.picture = &picture};
+    if (!webp_picture(&picture, pixels, width, height, 4, 0)) WebPPictureFree(&picture);
     start_webp(&lossy, apart);
     start_sized(sized, lossy, apart);
     Colours colours = {0};
@@ -1075,11 +1083,16 @@ int image_shrink(const uint8_t *data, size_t size, int apart, int only_webp, Shr
       *same_kind = best;
     }
     *webp = finish_webp(&lossy);
-    if (counted && colours.exact && colours.count <= 4096) *webp = smaller(*webp, write_webp(pixels, width, height, 4, 1, 0));
+    if (counted && colours.exact && colours.count <= 4096) {
+      WebPPicture exact = {0};
+      if (webp_picture(&exact, pixels, width, height, 4, 1)) *webp = smaller(*webp, write_webp(&exact, 1, 0));
+      else WebPPictureFree(&exact);
+    }
     *webp = with_profile(*webp, &extra.profile, width, height);
     finish_sized(sized, &extra.profile, made);
     free(colours.list), free(colours.heads);
   }
+  WebPPictureFree(&picture);
   free(pixels), free(extra.profile.p), free(extra.chunks.p), free(bare.p);
   return done;
 }
