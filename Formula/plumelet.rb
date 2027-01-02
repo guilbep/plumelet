@@ -7,19 +7,19 @@ class Plumelet < Formula
   on_macos do
     depends_on arch: :arm64
     on_arm do
-      url "https://github.com/guilbep/plumelet/releases/download/v0.1.4/plumelet-macos-arm64.tar.gz"
-      sha256 "2a55776d794c29885c88400f532b853768eeb1105906613b4b0d2a2cedf01a94"
+      url "https://github.com/guilbep/plumelet/releases/download/v0.1.5/plumelet-macos-arm64.tar.gz"
+      sha256 "c6e95747fffdbf501948cb4dd89ae7dfd6293f45ea5b8a186b5f0800dd388840"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/guilbep/plumelet/releases/download/v0.1.4/plumelet-linux-arm64.tar.gz"
-      sha256 "fdc6c17c31a037cdf78b2f47fbd50654881e3c65a2c496a8882a607986d6ad26"
+      url "https://github.com/guilbep/plumelet/releases/download/v0.1.5/plumelet-linux-arm64.tar.gz"
+      sha256 "78a830801723cc47dc6e98598ede2f0fb70a0ee7f15264fe740e6d119cd577a8"
     end
     on_intel do
-      url "https://github.com/guilbep/plumelet/releases/download/v0.1.4/plumelet-linux-x64.tar.gz"
-      sha256 "7f08f997a63529b7efb33c45fa80904f823f7443ac8f18fe275f9d09b0d4053e"
+      url "https://github.com/guilbep/plumelet/releases/download/v0.1.5/plumelet-linux-x64.tar.gz"
+      sha256 "573540af30723fd5d87cf03142347843bd8864c8718040d5d477eb2982d7ef1e"
     end
   end
 
