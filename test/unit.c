@@ -202,7 +202,7 @@ static void test_fields(void) { // and fields.mjs, next to the yaml package
   SAME(fields_of("tags: [a, \"b, c\"]\nat: { x: 1, y: [2] }"), "tags=a, b, c|at.x=1|at.y=2|at=x, y|");
   SAME(fields_of("a: >-\n  one\n  two\n\n  three\nb: |\n  x\n    y"), "a=one two\nthree|b=x\n  y\n|");
   SAME(fields_of("a: 'it''s'\nb: \"a \\\"b\\\"\"\nc: one\n  two"), "a=it's|b=a \"b\"|c=one two|");
-  const char *const not[] = {"word", "a: 1\na: 2", "a: &x 1", "a: *x", "a: !x 1", "a: [1", "a: \"b", "a: 1\n  b: 2", "a:\n\tb: 1", "a: 'b' c", "  a: 1\nb: 2", "a:\n  b: 1\n c: 2", "- a"};
+  const char *const not[] = {"word", "a: 1\na: 2", "a: &x 1", "a: *x", "a: !x 1", "a: [1", "a: \"b", "a: 1\n  b: 2", "a:\n\tb: 1", "a:\n  b: |\n  \t# x", "a: |\n  b\n\tc", "a: 'b' c", "  a: 1\nb: 2", "a:\n  b: 1\n c: 2", "- a"};
   for (size_t i = 0; i < sizeof(not) / sizeof(*not); i++) SAME(fields_of(not[i]), "refused");
 }
 
