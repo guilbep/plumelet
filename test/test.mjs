@@ -1020,6 +1020,17 @@ test(
       assert.equal(build(at_once.dir).status, 0);
       assert.deepEqual(made(at_once.dir), made(dir));
     }
+    // With another name in the assets, a page shows that one, and not `sea.png`
+    const other = site({
+      ...beside,
+      "src/pages/about.md": shown.replace("images/sea", "images/lake"),
+      "src/assets/images/lake.png": image,
+    });
+    assert.equal(build(other.dir).status, 0);
+    assert.deepEqual(
+      made(other.dir).map(([name]) => name),
+      ["lake.png", "lake.webp", "sea.webp"],
+    );
     // A WebP made by hand takes the place in the assets, and next to pages
     const own = site({
       ...beside,
