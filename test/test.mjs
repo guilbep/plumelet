@@ -593,6 +593,52 @@ test("the folder of a page that is gone goes too, when it is empty", () => {
   assert.ok(existsSync(join(dir, "dist/en/about/index.html")));
 });
 
+test("menus with tests at random places are as without a plan", () => {
+  // The build of `build.sh check` makes each page both ways, and compares them
+  let seed = Number(process.env.SEED ?? Date.now() % 1e9);
+  const first = seed;
+  const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
+  const one = (list) => list[random(list.length)];
+  const text = () =>
+    one(["", " ", "  ", "a", " b", "c ", " d ", "\n", "<i>e</i>", "<b> f</b> ", "ee"]);
+  const test = (depth) => {
+    const value = one(["page.path", "nav.section", "nav.title", "page.key", "page.kind"]);
+    const other = one(["item.path", "item.section", "item.title", "item.key", "'x'"]);
+    const inside = depth ? text() + (random(3) ? "" : test(depth - 1)) + text() : text();
+    const otherwise = random(3)
+      ? ""
+      : `{{ else }}${text()}${random(4) || !depth ? "" : test(depth - 1)}`;
+    return `{{ if ${one([`${value} ${one(["==", "!="])} ${other}`, `${other} == ${value}`])} }}${inside}${otherwise}{{ end }}`;
+  };
+  const menu = () =>
+    `{{ each item in menu }}${Array.from({ length: 1 + random(3) }, () => text() + test(2)).join("")}${text()}{{ end }}`;
+  const keys = Array.from({ length: 40 }, (_, i) => `p${i}`);
+  const layouts = keys.map((key) => [
+    `src/layouts/${key}.html`,
+    `<p>${text()}${menu()}${text()}${menu()}</p>{{ raw body }}`,
+  ]);
+  const { dir } = site({
+    "routes.config.json": JSON.stringify({
+      basePath: { en: "/en" },
+      routes: [0, 1, 2, 3].map((k) => ({
+        section: `S${k % 3}`,
+        pages: keys.slice(k * 10, k * 10 + 10).map((key) => ({ key, title: one(["x", "T", key]) })),
+      })),
+    }),
+    ...Object.fromEntries(layouts),
+    ...Object.fromEntries(
+      keys.flatMap((key) =>
+        ["", "-b"].map((more) => [
+          `src/pages/${key}${more}.md`,
+          `---\nlayout: ${key}\nkind: ${one(["x", "S1", key])}\n---\ntext\n`,
+        ]),
+      ),
+    ),
+  });
+  const { status, out } = build(dir);
+  assert.equal(status, 0, `SEED=${first} ${out}`);
+});
+
 test("a menu from folders", () => {
   const head = (lines) => `---\n${lines}\n---\ntext\n`;
   const menu =
