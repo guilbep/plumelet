@@ -231,15 +231,18 @@ static void make_folder_of(const char *path) {
   }
 }
 
-static void write_parts(const char *path, struct iovec *parts, int count, size_t size) { // it changes `parts`
+// With its folders. Another build may just remove one of them, as it was empty: again
+static int open_to_write(const char *path) {
   // Without O_TRUNC: ext4 waits for the disk when a file is emptied and written
   // again, which took 4 times as long as all the rest
   int f = open(path, O_WRONLY | O_CREAT, 0666);
-  if (f < 0 && errno == ENOENT) {
-    make_folder_of(path);
-    f = open(path, O_WRONLY | O_CREAT, 0666);
-  }
+  for (int i = 0; f < 0 && errno == ENOENT && i < 100; i++) make_folder_of(path), f = open(path, O_WRONLY | O_CREAT, 0666);
   if (f < 0) fail("%s: %s", path, strerror(errno));
+  return f;
+}
+
+static void write_parts(const char *path, struct iovec *parts, int count, size_t size) { // it changes `parts`
+  int f = open_to_write(path);
   while (count) {
     ssize_t n = writev(f, parts, count < 1024 ? count : 1024);
     if (n < 0) fail("%s: %s", path, strerror(errno));

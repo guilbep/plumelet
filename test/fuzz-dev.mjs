@@ -108,7 +108,13 @@ const CHANGES = {
     else if (!random(3)) fs.unlinkSync(path);
   },
   // Made again with the next change
-  output: () => fs.rmSync(join(site, "dist", one(all(join(site, "dist"))))),
+  output: () => {
+    try {
+      fs.rmSync(join(site, "dist", one(all(join(site, "dist")))));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error; // a build removed it, or its folder, meanwhile
+    }
+  },
   outputs: () => {
     try {
       fs.rmSync(join(site, "dist/en/blog"), { recursive: true, force: true });

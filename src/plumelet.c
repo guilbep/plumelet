@@ -1235,9 +1235,7 @@ static void copy_file(const char *source, const char *copy) {
   int in = open(source, O_RDONLY);
   struct stat s;
   if (in < 0 || fstat(in, &s)) fail("%s: %s", source, strerror(errno));
-  int out = open(copy, O_WRONLY | O_CREAT, 0666);
-  if (out < 0 && errno == ENOENT) make_folder_of(copy), out = open(copy, O_WRONLY | O_CREAT, 0666);
-  if (out < 0) fail("%s: %s", copy, strerror(errno));
+  int out = open_to_write(copy);
   off_t size = 0;
 #if defined(__linux__) && !defined(__TINYC__)
   for (ssize_t n; (n = copy_file_range(in, NULL, out, NULL, 1 << 30, 0)) > 0;) size += n;
