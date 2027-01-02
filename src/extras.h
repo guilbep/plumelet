@@ -107,6 +107,8 @@ static Str translation(int l, const char *key, const char *second, Str otherwise
   return otherwise;
 }
 
+#include "feeds.h"
+
 // One of the pages in pages.h
 static void make_own(const char *source, const char *output, Page *page, int l, Str title, Fields *fields) {
   Program program = {0};
@@ -164,6 +166,7 @@ static void make_redirects(void) {
 
 static void make_all_extras(const char *today) {
   make_redirects();
+  make_feeds();
   if (wanted("sitemaps", 1)) make_sitemaps(str(today));
 
   Buf list = {0};
@@ -238,12 +241,6 @@ static void make_all_extras(const char *today) {
 #define STATE ".plumelet/pages"
 #define UNFINISHED ".plumelet/unfinished"
 
-static void add_stamp(Buf *b, char before, uint64_t stamp) {
-  char hex[17] = {before};
-  for (int i = 16; i; i--, stamp >>= 4) hex[i] = "0123456789abcdef"[stamp & 15];
-  add(b, (Str){hex, 17});
-}
-
 static Str page_list(void) {
   Buf list = {0};
   reserve(&list, page_count * 180);
@@ -263,20 +260,6 @@ static Str page_list(void) {
     add(&list, S("+ ")), add(&list, public_files.items[i]), add_stamp(&list, '\t', public_stamps[i]), add_char(&list, '\n');
   }
   return as_str(list);
-}
-
-// Takes the stamp from the end of a line; 0: it has none
-static uint64_t take_stamp(Str *line) {
-  if (line->n < 17) return 0;
-  uint64_t stamp = 0;
-  for (size_t i = line->n - 16; i < line->n; i++) {
-    char c = line->p[i];
-    if (c >= '0' && c <= '9') stamp = stamp << 4 | (c - '0');
-    else if (c >= 'a' && c <= 'f') stamp = stamp << 4 | (c - 'a' + 10);
-    else return 0;
-  }
-  line->n -= 17;
-  return stamp;
 }
 
 // The output in such a line, without its stamp
@@ -312,6 +295,7 @@ static void make_extras(void) {
   int64_t unused = 0;
   uint64_t stamp = shared_stamp;
   for (int l = 0; l < locale_count; l++) mix(&stamp, language_stamp[l]);
+  mix_feeds(&stamp);
   mix(&stamp, hash(str(today)));
   mix(&stamp, stamp_of("public/site.webmanifest", &unused));
   Buf old = {0};
@@ -367,7 +351,7 @@ static void compare_with_last(void) {
   stamps = alloc((each + 1) * sizeof(*stamps)), stamps_before = alloc((each + 1) * sizeof(*stamps));
   public_stamps = alloc((public_files.count + 1) * sizeof(*stamps)), public_before = alloc((public_files.count + 1) * sizeof(*stamps));
   made_now = alloc(each + 1), mistaken = alloc(each + 1), mistaken_before = alloc(each + 1);
-  outputs = alloc((each + 1) * sizeof(*outputs)), sources = alloc((each + 1) * sizeof(*sources));
+  outputs = alloc((each + 1) * sizeof(*outputs)), sources = alloc((each + 1) * sizeof(*sources)), fronts = alloc((each + 1) * sizeof(*fronts));
   for (size_t i = 0; i < page_count; i++) {
     for (int l = 0; l < locale_count; l++) if (pages[i].file[l].n && pages[i].path[l].n) outputs[i * locale_count + l] = output_of(&pages[i], l);
   }

@@ -157,6 +157,8 @@ static size_t slug(const char *p, const char *end, char *o) {
   return o - start;
 }
 
+size_t md_slug(const char *text, size_t size, char *out) { return slug(text, text + size, out); }
+
 static Id *find_id(Markdown *m, const char *text, size_t size) {
   uint64_t h = size, part;
   for (size_t i = 0; i < size; i += 8) {

@@ -42,7 +42,7 @@ const file = () => `${one(["", "blog/"])}${one(["f", "g"])}.${one(["pdf", "svg"]
 const image = () => `${one(["", "blog/", "assets/images/"])}${one(["h", "i"])}.jpg`;
 const text = () => {
   const draft = !random(3);
-  const head = `---\ntitle: T${++count}\ndraft: ${draft}\nlayout: ${one(["main", "list", "plain", "plain"])}\n---\n`;
+  const head = `---\ntitle: T${++count}\ndraft: ${draft}\ntags: [${Array.from({ length: random(4) }, () => one(["x", "Two words", "two words", "é", "C#", "?"])).join(", ")}]\nlayout: ${one(["main", "list", "plain", "plain"])}\n---\n`;
   // A page with a link to nothing is always made again: some have only links to headings
   const links = random(2)
     ? ""
@@ -60,7 +60,7 @@ const CHANGES = {
   settings: () =>
     write(
       "site.json",
-      `{ "search": true, "imageDimensions": ${!random(2)}, "imageWidth": ${one([500, 900])} }`,
+      `{ "search": true, "imageDimensions": ${!random(2)}, "siteUrl": "https://x.y", "feeds": [${one(["", '"blog"', '"blog", "b"'])}], "imageWidth": ${one([500, 900])} }`,
     ),
   cache: () => {
     const files = fs.existsSync(join(site, ".plumelet/cache"))
@@ -69,19 +69,26 @@ const CHANGES = {
     if (files.length) fs.rmSync(join(site, ".plumelet/cache", one(files)));
   },
   remove: () => {
-    const files = all(join(site, "src/pages"));
+    // Layouts need the template
+    const files = all(join(site, "src/pages")).filter((path) => !path.startsWith("tags"));
     if (files.length > 3) fs.rmSync(join(site, "src/pages", one(files)));
   },
   layout: () =>
     write(
       "src/layouts/main.html",
-      `${++count}{{ each m in menu }}{{ m.path }};{{ end }}{{ raw body }}${one(["", '<img src="/f.svg">'])}`,
+      `${++count}{{ each m in menu }}{{ m.path }};{{ end }}{{ raw tags }}{{ raw body }}${one(["", '<img src="/f.svg">', "{{ each t in tags }}{{ t.path }} {{ t.count }}{{ end }}"])}`,
     ),
   output: () => {
     const files = all(join(site, "dist"));
     if (files.length) fs.rmSync(join(site, "dist", one(files)));
   },
-  state: () => fs.rmSync(join(site, ".plumelet", one(["linked", "drafts"])), { force: true }),
+  template: () =>
+    write(
+      "src/pages/tags/[tag].html",
+      `{{ layout ${one(["main", "plain"])} }}${++count}{{ tag }}{{ each p in tagged tag }}{{ p.title }} {{ end }}`,
+    ),
+  state: () =>
+    fs.rmSync(join(site, ".plumelet", one(["linked", "drafts", "tags"])), { force: true }),
   nothing: () => {},
 };
 write(
@@ -99,12 +106,13 @@ write(
     ],
   }),
 );
-write("site.json", '{ "search": true }');
+write("site.json", '{ "search": true, "siteUrl": "https://x.y", "feeds": ["blog"] }');
 for (const locale of ["en", "fr"]) write(`src/data/${locale}.json`, "{}");
 write("src/layouts/list.html", "{{ each p in pages blog }}{{ p.title }} {{ end }}{{ raw body }}");
 // Pages with this one stay when others change
 write("src/layouts/plain.html", "{{ raw body }}");
 CHANGES.layout();
+CHANGES.template();
 for (const path of ["a", "blog/a"]) write(`src/pages/${path}.md`, text());
 
 const dev = async () => {
@@ -133,7 +141,7 @@ for (const end = Date.now() + seconds * 1000; Date.now() < end && !bad; builds++
   const told = spawnSync(program, [other], { encoding: "utf8" }).stdout;
   // The same headings are missing, in whichever build the page was made
   const [here, there] = [stdout, told].map((out) =>
-    (out.match(/^.* has no #.*$|^ .* and \d+ more$/gm) ?? []).sort().join("\n"),
+    (out.match(/^.* has no #.*$|^ .* and \d+ more$|^ .*the tags? .*$/gm) ?? []).sort().join("\n"),
   );
   const [a, b] = [site, other].map((dir) =>
     all(join(dir, "dist")).map((path) => [path, fs.readFileSync(join(dir, "dist", path), "utf8")]),

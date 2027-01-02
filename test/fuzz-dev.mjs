@@ -72,7 +72,8 @@ const CHANGES = {
     fs.renameSync(join(site, "src/pages", from), to);
   },
   remove: () => {
-    const files = all(join(site, "src/pages"));
+    // Layouts need the template
+    const files = all(join(site, "src/pages")).filter((path) => !path.startsWith("tags"));
     if (files.length > 4) fs.rmSync(join(site, "src/pages", one(files)));
   },
   removeFolder: () =>
@@ -87,11 +88,22 @@ const CHANGES = {
       "src/layouts/main.html",
       `<title>{{ title }}</title>${++count}{{ raw body }}${random(2) ? '<img src="/f.svg">' : ""}`,
     ),
+  tag: () =>
+    write(
+      `src/pages/${page()}.md`,
+      `---\ntags: [${one(["x", "Two words", "é"])}, ${one(["x", "C#"])}]\n---\n`,
+    ),
+  tagTemplate: () =>
+    write(
+      "src/pages/tags/[tag].html",
+      `${++count}{{ tag }} {{ each p in tagged tag }}{{ p.title }} {{ end }}`,
+    ),
   partial: () => write("src/partials/p.html", `p${++count}`),
   css: () => write("src/assets/css/site.css", `a { width: ${++count}px }`),
   language: () =>
     write("src/data/fr.json", JSON.stringify({ k0: `f${++count}`, k1: "f", k2: "f", k3: "f" })),
-  config: () => write("site.json", JSON.stringify({ siteUrl: `https://${++count}.example` })),
+  config: () =>
+    write("site.json", JSON.stringify({ siteUrl: `https://${++count}.example`, feeds: ["blog"] })),
   public: () => write(`public/${one(["", "f/", "g/"])}${one(["a", "b"])}.txt`, `${++count}`),
   removePublic: () => fs.rmSync(join(site, "public/f"), { recursive: true, force: true }),
   // Both files and folders, and then what they lead to changes
@@ -129,9 +141,10 @@ write("routes.config.json", '{ "basePath": { "en": "/en", "fr": "/fr" } }');
 write("src/data/en.json", '{ "k0": "0", "k1": "1", "k2": "2", "k3": "3" }');
 write(
   "src/layouts/list.html",
-  "{{ include p }}{{ each p in pages blog }}{{ p.title }} {{ end }}{{ raw body }}",
+  "{{ feed blog }}{{ raw tags }}{{ include p }}{{ each p in pages blog }}{{ p.title }} {{ end }}{{ each t in tags }}{{ t.title }} {{ end }}{{ raw body }}",
 );
-for (const change of ["config", "language", "layout", "partial", "css"]) CHANGES[change]();
+for (const change of ["config", "language", "layout", "partial", "css", "tagTemplate"])
+  CHANGES[change]();
 for (const file of ["a", "blog/a", "blog/deep/b", "d"]) write(`src/pages/${file}.md`, text());
 
 const server = spawn(program, ["dev", site, "--port", "0"], {

@@ -358,6 +358,26 @@ static Str title_of(Fields *fields, Str body, Str otherwise) {
   return otherwise;
 }
 
+static void add_stamp(Buf *b, char before, uint64_t stamp) {
+  char hex[17] = {before};
+  for (int i = 16; i; i--, stamp >>= 4) hex[i] = "0123456789abcdef"[stamp & 15];
+  add(b, (Str){hex, 17});
+}
+
+// Takes the stamp from the end of a line; 0: it has none
+static uint64_t take_stamp(Str *line) {
+  if (line->n < 17) return 0;
+  uint64_t stamp = 0;
+  for (size_t i = line->n - 16; i < line->n; i++) {
+    char c = line->p[i];
+    if (c >= '0' && c <= '9') stamp = stamp << 4 | (c - '0');
+    else if (c >= 'a' && c <= 'f') stamp = stamp << 4 | (c - 'a' + 10);
+    else return 0;
+  }
+  line->n -= 17;
+  return stamp;
+}
+
 typedef struct { Item *items; size_t count; } Items;
 
 // The newest first by their date, then by name
@@ -367,28 +387,45 @@ static int by_date(const void *a, const void *b) {
   return order ? order : compare(x->key, y->key);
 }
 typedef struct { Str folder; int l; Items items; Page **pages; } Listed;
+// What lists show of a page, read once for all lists and languages. Those wait for
+// each other, and in one of them no page comes twice.
+typedef struct { int is_read; Fields fields; Str title; } Front;
+static Front *fronts; // by page and language; of a shared file, at the first one that has it
+static pthread_mutex_t lists_lock = PTHREAD_MUTEX_INITIALIZER;
+static void read_front(Front *front, Page *page, int l) {
+  static PER_THREAD Buf b;
+  b.n = 0;
+  read_into(&b, GLUE(S("src/pages/"), page->file[l]).p, 1);
+  unix_lines(&b);
+  Str source = as_str(b), kept = {0};
+  size_t at = read_fields(source, &front->fields, page->file[l]);
+  if (at) { // the fields point into it
+    kept = (Str){zero_ended((Str){source.p, at}), at};
+    at = read_fields(kept, &front->fields, page->file[l]);
+  }
+  Str title = title_of(&front->fields, from(source, at), page->key);
+  int is_in_page = title.p >= source.p && title.p < source.p + source.n;
+  front->title = is_in_page ? (Str){zero_ended(title), title.n} : title;
+  front->is_read = 1;
+}
 static void read_item(void *listed, size_t i) {
   Listed *list = listed;
   Page *page = list->pages[i];
-  Buf b = {0};
+  int first = 0;
+  while (!same(page->file[first], page->file[list->l])) first++;
+  Front *front = &fronts[(page - pages) * locale_count + first];
   look_at_source(page - pages, list->l, NULL);
-  read_into(&b, GLUE(S("src/pages/"), page->file[list->l]).p, 1);
-  unix_lines(&b);
-  Item item = {.key = page->key, .path = address(page, list->l)};
-  size_t at = read_fields(as_str(b), &item.data, page->file[list->l]);
-  item.title = title_of(&item.data, from(as_str(b), at), page->key);
-  item.date = field(&item.data, S("date"));
-  list->items.items[i] = item;
+  if (!front->is_read) read_front(front, page, list->l);
+  list->items.items[i] = (Item){.key = page->key, .path = address(page, list->l), .data = front->fields, .title = front->title, .date = field(&front->fields, S("date"))};
 }
 static Items pages_in(Str folder, int l) { // read once, for all that list them
   static Listed *lists;
   static size_t list_count;
-  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-  pthread_mutex_lock(&lock);
+  pthread_mutex_lock(&lists_lock);
   for (size_t i = 0; i < list_count; i++) {
     if (lists[i].l != l || !same(lists[i].folder, folder)) continue;
     Items items = lists[i].items;
-    pthread_mutex_unlock(&lock);
+    pthread_mutex_unlock(&lists_lock);
     return items;
   }
   Listed list = {.folder = folder, .l = l, .pages = alloc((page_count + 1) * sizeof(Page *))};
@@ -401,9 +438,11 @@ static Items pages_in(Str folder, int l) { // read once, for all that list them
   qsort(list.items.items, list.items.count, sizeof(Item), by_date);
   lists = realloc(lists, (list_count + 1) * sizeof(*lists));
   lists[list_count++] = list;
-  pthread_mutex_unlock(&lock);
+  pthread_mutex_unlock(&lists_lock);
   return list.items;
 }
+static Str replace_all(Str s, Str what, Str by);
+#include "tags.h"
 
 // ---- Working out templates for a language
 
@@ -412,6 +451,7 @@ typedef struct {
   const char *file;
   Value title, body;
   Str layout;
+  Tag *tag;        // the page is for it
   int lists_pages; // depends on other pages
   int depth;
   int tries, differs; // tries: what has to be the same on all pages and is not sets `differs`, and is no mistake yet
@@ -452,6 +492,7 @@ static Node *template(const char *folder, Str name) { // of layouts and partials
 
 static Value constant(Str s) { return (Value){.text = s}; }
 static Value evaluate(Build *b, Var *vars, Str source);
+static Json *feeds(void); static Str feed_path(Str folder, int l);
 
 // Each once, with the first of the files it is in: whichever page comes first
 static Names untranslated; static List untranslated_in;
@@ -494,6 +535,11 @@ static Value variable(Build *b, Var *vars, Str name) {
   }
   if (rest.n) fail("%s: there is no \"%.*s.%.*s\"", b->file, ARG(name), ARG(rest));
   if (same(name, S("toc"))) return (Value){.kind = F_TOC};
+  if (same(name, S("tags"))) return need_tags(b->file), (Value){.kind = F_TAGS};
+  if (same(name, S("tag"))) {
+    if (!b->tag) fail("%s: {{ tag }} is only in the template of their pages, [tag].html. {{ raw tags }} are links to those of a page", b->file);
+    return constant(b->tag->title);
+  }
   if (same(name, S("title"))) return b->title;
   if (same(name, S("body"))) return b->body;
   if (same(name, S("locale"))) return constant(locales[b->locale]);
@@ -582,6 +628,10 @@ static Value evaluate(Build *b, Var *vars, Str source) {
     for (Var *v = vars; v; v = v->up) if (same(v->name, rest)) name = known(b, v->value, rest);
     if (same(rest, S("default"))) name = locales[default_locale];
     return (Value){.kind = F_HERE, .locale = locale_named(b, name)};
+  }
+  if (same(verb, S("feed"))) {
+    for (Json *f = feeds(); f; f = f->next) if (same(f->text, rest)) return constant(feed_path(rest, b->locale));
+    fail("%s: site.json has no feed for \"%.*s\": \"feeds\": [\"%.*s\"]", b->file, ARG(rest), ARG(rest));
   }
   if (same(verb, S("full"))) {
     Value v = evaluate(b, vars, rest);
@@ -719,15 +769,21 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
             Var var = {node->name, {.kind = THING, .thing = item}, vars};
             work_out(b, out, node->then, &var);
           }
-        } else if (same(what, S("pages"))) {
-          Items list = pages_in(rest, b->locale);
+        } else if (same(what, S("pages")) || same(what, S("tags")) || same(what, S("tagged")) || ends(what, S(".tags"))) {
+          Items list = {0};
+          if (!same(what, S("pages"))) need_tags(b->file);
+          if (same(what, S("pages"))) list = pages_in(rest, b->locale);
+          else if (same(what, S("tags"))) list = all_tags(b->locale);
+          else if (same(what, S("tagged"))) list = tagged_pages(b->locale, known(b, evaluate(b, vars, rest), rest));
+          else if (same(what, S("page.tags"))) fail("%s: the tags of a page are {{ raw tags }}, which is links to them", b->file);
+          else list = tags_in(known(b, variable(b, vars, what), what), b->locale);
           b->lists_pages = 1;
           for (size_t i = 0; i < list.count; i++) {
             Var var = {node->name, {.kind = THING, .thing = &list.items[i]}, vars};
             work_out(b, out, node->then, &var);
           }
         } else {
-          fail("%s: {{ each }} goes through languages, menu, tabs or pages, not \"%.*s\"", b->file, ARG(what));
+          fail("%s: {{ each }} goes through languages, menu, tabs, pages, tags or tagged, not \"%.*s\"", b->file, ARG(what));
         }
         break;
       }
@@ -841,6 +897,7 @@ static void put(Buf *out, Value *v, Now *now, int raw) {
     case F_PATH: s = address(now->page, now->l); break;
     case F_HERE: s = address(now->page, v->locale); break;
     case F_TOC: s = now->toc; break;
+    case F_TAGS: s = tag_links(now->fields, now->l); break;
     case F_NAV: s = nav_value(v->text, now->page, now->l); break;
     case F_DATA: s = field(now->fields, v->text); break;
     case F_SECTION: {
@@ -1124,10 +1181,11 @@ static void make_page(Worker *w, Page *page) {
         if (makes_search) make_search_line(page, l, now.title, body);
       }
     } else {
-      Build b = {.locale = l, .file = input, .title = constant(page->key), .body = constant(S(""))};
+      Build b = {.locale = l, .file = input, .title = constant(page->key), .body = constant(S("")), .tag = tag_of(page, l)};
+      if (b.tag) b.title = constant(b.tag->title);
       if (!same(template, page->file[l])) nodes = read_template(str(input)), template = page->file[l];
       work_out(&b, &own, nodes, NULL);
-      int lists = b.lists_pages;
+      int lists = b.lists_pages | (b.tag != NULL);
       w->fields.count = 0;
       program = &own;
       Worked *outer = b.layout.n ? w->outer[l] : NULL;
@@ -1480,10 +1538,12 @@ static int build(void) { // returns what the program does
   shared_folder("src/partials");
   shared_assets();
   load_pages(config);
+  load_tags();
+  if (draft_found && !is_dev) write_drafts(), build_again(&start);
   if (makes_folders) paths_as_folders();
   shared_beside_pages();
   index_paths();
-  check_redirects();
+  check_redirects(), check_feeds();
   compare_with_last();
   prepare_search();
   copy_public();

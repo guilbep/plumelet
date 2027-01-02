@@ -15,7 +15,8 @@ static int leads_to_file(Str path) {
 static int by_link(const void *a, const void *b) {
   const Str *x = a, *y = b; // path, link, file, and which page is being made
   int order = compare(x[0], y[0]);
-  return order ? order : compare(x[2], y[2]);
+  if (!order) order = compare(x[2], y[2]);
+  return order ? order : compare(x[1], y[1]);
 }
 
 // Returns how many there are
@@ -43,6 +44,7 @@ static int report(Worker *workers, int count) {
     Str to = path_in(r->text);
     if (starts(to, S("/")) && !starts(to, S("//")) && !leads_to_file(to)) push(&problems, text("%.*s does not exist: a redirect in site.json", ARG(to)));
   }
+  for (size_t i = 0; i < tag_problems.count; i++) push(&problems, tag_problems.items[i]);
   check_anchors(workers, count, &problems);
   if (is_on(settings, "allInMenu")) check_menu(&problems);
   if (!problems.count) return 0;
