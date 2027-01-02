@@ -667,10 +667,10 @@ static int place_of(const Colours *s, Colour c) {
   while (i >= 0 && as_number(s->list[i].colour) != as_number(c)) i = s->list[i].next;
   return i;
 }
-// With more than `most`, less exact: the lowest bits are left out
-static int count_colours(Colours *s, const Colour *pixels, size_t n, int most) {
-  s->heads = malloc(HEADS * sizeof(int));
-  for (int drop = 0; s->heads && drop < 5; drop++) {
+// With more than `most`, less exact: the lowest bits are left out; or, `only_exact`, none
+static int count_colours(Colours *s, const Colour *pixels, size_t n, int most, int only_exact) {
+  if (!s->heads) s->heads = malloc(HEADS * sizeof(int));
+  for (int drop = 0; s->heads && drop < (only_exact ? 1 : 5); drop++) {
     memset(s->heads, 255, HEADS * sizeof(int));
     s->count = 0;
     uint8_t mask = 255 << drop;
@@ -956,7 +956,7 @@ int webp_size(const uint8_t *p, size_t n, int *width, int *height) {
 
 // ---- All of it
 
-typedef struct { const uint8_t *pixels; int width, height, channels, to, apart; pthread_t id; Bytes made; } Webp;
+typedef struct { const uint8_t *pixels; int width, height, channels, to, apart, done; pthread_t id; Bytes made; } Webp;
 static void *make_webp(void *arg) {
   Webp *w = arg;
   w->made = write_webp(w->pixels, w->width, w->height, w->channels, 0, w->to);
@@ -970,6 +970,7 @@ static void start_webp(Webp *w, int apart) { // libwebp takes little of the stac
   pthread_attr_destroy(&attributes);
 }
 static Bytes finish_webp(Webp *w) {
+  if (w->done++) return w->made;
   if (w->apart) pthread_join(w->id, NULL);
   else make_webp(w);
   return w->made;
@@ -993,7 +994,7 @@ static void finish_sized(Webp *sized, const Out *profile, Shrunk *made) {
   }
 }
 
-int image_shrink(const uint8_t *data, size_t size, int apart, Shrunk *made) {
+int image_shrink(const uint8_t *data, size_t size, int apart, int only_webp, Shrunk *made) {
   *made = (Shrunk){0};
   Bytes *same_kind = &made->same_kind, *webp = &made->webp;
   Webp sized[SIZES];
@@ -1020,9 +1021,10 @@ int image_shrink(const uint8_t *data, size_t size, int apart, Shrunk *made) {
     Webp lossy = {.pixels = pixels, .width = width, .height = height, .channels = 3};
     start_webp(&lossy, apart && channels == 3);
     if (channels == 3) start_sized(sized, lossy, apart);
-    *same_kind = write_jpeg(pixels, width, height, channels, 85, &extra.profile);
+    int is_used = !only_webp || channels != 3 || !finish_webp(&lossy).n;
+    if (is_used) *same_kind = write_jpeg(pixels, width, height, channels, 85, &extra.profile);
     // Encoding once more loses a little: not for next to nothing
-    if (extra.orientation == 1 && same_kind->n > bare.n * 0.9) {
+    if (is_used && extra.orientation == 1 && same_kind->n > bare.n * 0.9) {
       free(same_kind->p);
       *same_kind = bare.failed || bare.n >= size ? (Bytes){0} : (Bytes){bare.p, bare.n};
       if (same_kind->n) bare.p = NULL;
@@ -1047,27 +1049,31 @@ int image_shrink(const uint8_t *data, size_t size, int apart, Shrunk *made) {
     start_webp(&lossy, apart);
     start_sized(sized, lossy, apart);
     Colours colours = {0};
-    int counted = count_colours(&colours, (const Colour *)pixels, count, 32768);
-    int few = counted && colours.exact && colours.count <= 256;
-    Bytes best = counted ? with_palette(pixels, width, height, &colours, &extra, 0) : (Bytes){0};
-    if (few) best = smaller(best, with_palette(pixels, width, height, &colours, &extra, 1));
-    if (!few || grey) {
-      int plain = (grey ? 1 : 3) + !opaque;
-      uint8_t *rows = malloc(count * plain);
-      if (rows) {
-        for (size_t i = 0; i < count; i++) {
-          const uint8_t *p = pixels + 4 * i;
-          uint8_t *o = rows + plain * i;
-          *o++ = p[0];
-          if (!grey) *o++ = p[1], *o++ = p[2];
-          if (!opaque) *o = p[3];
+    int counted = count_colours(&colours, (const Colour *)pixels, count, only_webp ? 4096 : 32768, only_webp);
+    if (only_webp) *webp = finish_webp(&lossy);
+    if (!webp->n) {
+      if (only_webp) counted = count_colours(&colours, (const Colour *)pixels, count, 32768, 0);
+      int few = counted && colours.exact && colours.count <= 256;
+      Bytes best = counted ? with_palette(pixels, width, height, &colours, &extra, 0) : (Bytes){0};
+      if (few) best = smaller(best, with_palette(pixels, width, height, &colours, &extra, 1));
+      if (!few || grey) {
+        int plain = (grey ? 1 : 3) + !opaque;
+        uint8_t *rows = malloc(count * plain);
+        if (rows) {
+          for (size_t i = 0; i < count; i++) {
+            const uint8_t *p = pixels + 4 * i;
+            uint8_t *o = rows + plain * i;
+            *o++ = p[0];
+            if (!grey) *o++ = p[1], *o++ = p[2];
+            if (!opaque) *o = p[3];
+          }
+          best = smaller(best, write_png(rows, width, height, plain, 8, NULL, &extra, best.n));
         }
-        best = smaller(best, write_png(rows, width, height, plain, 8, NULL, &extra, best.n));
+        free(rows);
       }
-      free(rows);
+      if (best.n >= size) free(best.p), best = (Bytes){0};
+      *same_kind = best;
     }
-    if (best.n >= size) free(best.p), best = (Bytes){0};
-    *same_kind = best;
     *webp = finish_webp(&lossy);
     if (counted && colours.exact && colours.count <= 4096) *webp = smaller(*webp, write_webp(pixels, width, height, 4, 1, 0));
     *webp = with_profile(*webp, &extra.profile, width, height);

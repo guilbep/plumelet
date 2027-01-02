@@ -38,7 +38,8 @@ static int all_there(const Picture *p) {
 }
 
 static Picture *pictures;
-static size_t picture_count, next_picture;
+static size_t picture_count, make_count, next_picture;
+static Picture **to_make; // large ones first: one that starts last would be waited for
 static int many, spare; // spare: more processors than images to make
 static pthread_mutex_t picture_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -63,6 +64,9 @@ static const char *source_of(Picture *p) {
   return starts(p->name, S(BESIDE)) ? text("src/%.*s", ARG(from(p->name, 6))).p : text("src/assets/images/%.*s", ARG(p->name)).p;
 }
 static Str cache_of(Str hash, long long size) { return text(CACHE "/%.*s-%lld-" IMAGES_VERSION, ARG(hash), size); }
+// A page shows the WebP of an image next to it, and nothing can ask for the other:
+// making that took half of the time
+static int is_only_webp(const Picture *p) { return p->has_webp && starts(p->name, S(BESIDE)); }
 static Str cached_as(Picture *p) { // the hash is in its path
   size_t n = p->path.n - extension_of(p->path).n;
   return cache_of((Str){p->path.p + n - 8, 8}, p->size);
@@ -93,7 +97,7 @@ static void make_picture(Picture *p) {
   if (p->shrinks) {
     Str cached = cache_of(hash, original.n);
     // The WebP comes last: with it, all were there. An empty one stands for "no use".
-    int is_cached = read_into(&webp, cached_webp(cached, 1).p, 0) && read_into(&small, cached.p, 0);
+    int is_cached = read_into(&webp, cached_webp(cached, 1).p, 0) && ((is_only_webp(p) && webp.n) || read_into(&small, cached.p, 0));
     for (int i = 0; i < SIZES && is_cached; i++) is_cached = read_into(&sized[i], cached_webp(cached, 2 + i).p, 0);
     if (!is_cached && is_dev) {
       webp.n = small.n = 0;
@@ -102,12 +106,13 @@ static void make_picture(Picture *p) {
       static int told;
       if (many && !SET_ONCE(told)) puts("making images smaller: this is only slow the first time"), fflush(stdout);
       Shrunk made;
-      p->made = image_shrink((const uint8_t *)original.p, original.n, spare, &made) ? 1 : 2;
+      p->made = image_shrink((const uint8_t *)original.p, original.n, spare, is_only_webp(p), &made) ? 1 : 2;
       small = (Buf){(char *)made.same_kind.p, made.same_kind.n, 0}, webp = (Buf){(char *)made.webp.p, made.webp.n, 0};
       for (int i = 0; i < SIZES; i++) sized[i] = (Buf){(char *)made.sized[i].p, made.sized[i].n, 0};
       if (p->made == 1) {
         for (int i = 0; i < SIZES; i++) keep(cached_webp(cached, 2 + i), as_str(sized[i]));
-        keep(cached, as_str(small)), keep(cached_webp(cached, 1), as_str(webp));
+        if (!is_only_webp(p) || !webp.n) keep(cached, as_str(small));
+        keep(cached_webp(cached, 1), as_str(webp));
       }
     }
     if (small.n) result = as_str(small);
@@ -122,6 +127,7 @@ static void make_picture(Picture *p) {
   // Next to pages: only what is online already. Others when a page has them: linked.h
   for (int k = 0; k < VERSIONS; k++) {
     Str path = version_of(p, k);
+    if (!k && is_only_webp(p) && webp.n) continue; // if it is there, it is that of src/assets/images
     if (p->waits && modified(output_at(path))) continue; // the same image in another folder may be small there
     if (path.n && (!is_beside || modified(output_at(path)))) write_file(output_at(path), k == 0 ? result : as_str(k == 1 ? webp : sized[k - 2]));
   }
@@ -129,12 +135,16 @@ static void make_picture(Picture *p) {
   for (int i = 0; i < SIZES; i++) free(sized[i].p);
 }
 
+static int by_work(const void *a, const void *b) { // the cheap ones, that are only copied, last
+  const Picture *x = *(Picture *const *)a, *y = *(Picture *const *)b;
+  if (x->shrinks != y->shrinks) return y->shrinks - x->shrinks;
+  return x->size != y->size ? (x->size < y->size) - (x->size > y->size) : (x > y) - (x < y);
+}
 static void *make_pictures(void *unused) {
   (void)unused;
   for (;;) {
     pthread_mutex_lock(&picture_lock);
-    while (next_picture < picture_count && pictures[next_picture].path.n) next_picture++;
-    Picture *p = next_picture < picture_count ? &pictures[next_picture++] : NULL;
+    Picture *p = next_picture < make_count ? to_make[next_picture++] : NULL;
     pthread_mutex_unlock(&picture_lock);
     if (!p) return NULL;
     make_picture(p);
@@ -194,7 +204,8 @@ static void make_images(int threads) {
   if (starts(as_str(old), first)) known = from(as_str(old), first.n);
   size_t beside = beside_pages.count;
   pictures = alloc((asset_files.count + beside + 1) * sizeof(Picture));
-  size_t to_make = 0, slow = 0;
+  to_make = alloc((asset_files.count + beside + 1) * sizeof(*to_make));
+  size_t slow = 0;
   for (size_t i = 0; i < beside + asset_files.count; i++) { // these are in order
     Str name;
     Look look;
@@ -256,23 +267,24 @@ static void make_images(int threads) {
         for (int k = 0; k < SIZES; k++) p->sized[k] = parts[3 + k];
         int is_there = all_there(p);
         if (!is_there && starts(p->name, S(BESIDE))) {
-          is_there = !p->shrinks || p->waits || modified(cached_as(p).p);
+          is_there = !p->shrinks || p->waits || (is_only_webp(p) && p->webp.n) || modified(cached_as(p).p);
           for (int k = 1; k < VERSIONS && is_there && p->shrinks && !p->waits; k++) is_there = modified(cached_webp(cached_as(p), k).p) != 0;
         }
         if (!is_there) p->path = p->webp = (Str){0};
       }
     }
-    if (!p->path.n) to_make++, slow += p->shrinks, p->waits = 0;
+    if (!p->path.n) to_make[make_count++] = p, slow += p->shrinks, p->waits = 0;
   }
   many = slow > 20, spare = (size_t)threads > slow;
 
+  if (make_count) qsort(to_make, make_count, sizeof(*to_make), by_work);
   pthread_t ids[THREADS];
   pthread_attr_t attributes;
   pthread_attr_init(&attributes);
   pthread_attr_setstacksize(&attributes, 8 << 20);
   if ((size_t)threads > slow) threads = slow ? slow : 1;
   for (int i = 1; i < threads; i++) if (pthread_create(&ids[i], &attributes, make_pictures, NULL)) fail("cannot start a thread");
-  if (to_make) make_pictures(NULL);
+  if (make_count) make_pictures(NULL);
   for (int i = 1; i < threads; i++) pthread_join(ids[i], NULL);
 
   Buf now = {0};
