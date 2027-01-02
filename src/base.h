@@ -20,12 +20,12 @@
 // which nothing here uses: 1% of a build
 #if defined(__linux__) && defined(__x86_64__) || defined(__linux__) && defined(__aarch64__)
 #include <sys/syscall.h>
-#define open_file(path, flags, mode) ((int)syscall(SYS_openat, AT_FDCWD, path, flags, mode))
+#define open_file(from, path, flags, mode) ((int)syscall(SYS_openat, from, path, flags, mode))
 #define read_file(f, to, n) ((ssize_t)syscall(SYS_read, f, to, n))
 #define write_some(f, parts, n) ((ssize_t)syscall(SYS_writev, f, parts, n))
 #define close_file(f) syscall(SYS_close, f)
 #else
-#define open_file open
+#define open_file openat
 #define read_file read
 #define write_some writev
 #define close_file close
@@ -60,6 +60,7 @@ static int set_once(int *flag) { return (*flag)++; }
 #define NEXT(count) (count)++
 #define LATEST(number) (number)
 #define SHARE(number, value) ((number) = (value))
+#define PREFETCH(address) ((void)0)
 #else
 #define PER_THREAD __thread
 // What it was. Only looks when it can: threads that write to one place wait for each other.
@@ -68,6 +69,7 @@ static int set_once(int *flag) { return (*flag)++; }
 // Who sees the number that SHARE() wrote also sees all that was written before it
 #define LATEST(number) __atomic_load_n(&(number), __ATOMIC_ACQUIRE)
 #define SHARE(number, value) __atomic_store_n(&(number), value, __ATOMIC_RELEASE)
+#define PREFETCH(address) __builtin_prefetch(address)
 #endif
 
 // Zeroed memory. Small pieces come from one block: there are many.
@@ -186,10 +188,50 @@ static void *memrchr(const void *p, int c, size_t n) {
 
 #ifdef __APPLE__
 #define st_mtim st_mtimespec
+#define st_ctim st_ctimespec
 #endif
+
+// For each part of `dist/en/docs/a.html` the system looks in its table of names, and
+// with a million files that is slow. So while it makes pages, a thread keeps the
+// folders open that it was in last, and names files from there. Opening a folder
+// takes as long as some files: only at the fourth one in it.
+typedef struct { int f, uses; size_t n; char path[240]; } Folder; // f: 0: not open
+enum { FOLDERS = 4 };
+static PER_THREAD struct { int is_on, next; Folder list[FOLDERS]; } near;
+static int near_folder(const char **path) { // and the path is the name in it then
+  if (!near.is_on) return AT_FDCWD;
+  const char *slash = strrchr(*path, '/');
+  size_t n = slash ? slash - *path : 0;
+  if (!n || n >= sizeof(near.list[0].path)) return AT_FDCWD;
+  for (int i = 0; i < FOLDERS; i++) {
+    Folder *folder = &near.list[i];
+    if (folder->n != n || memcmp(folder->path, *path, n)) continue;
+    if (!folder->f && ++folder->uses == 4) {
+      int f = open(folder->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (f > 0) folder->f = f;
+    }
+    if (!folder->f) return AT_FDCWD;
+    *path = slash + 1;
+    return folder->f;
+  }
+  Folder *folder = &near.list[near.next++ % FOLDERS];
+  if (folder->f) close(folder->f);
+  folder->f = 0, folder->uses = 1, folder->n = n;
+  memcpy(folder->path, *path, n), folder->path[n] = 0;
+  return AT_FDCWD;
+}
+static void leave_folders(void) {
+  for (int i = 0; i < FOLDERS; i++) if (near.list[i].f) close(near.list[i].f);
+  memset(&near, 0, sizeof(near));
+}
+static int look_from_folder(const char *path, struct stat *s) { // as stat()
+  int from = near_folder(&path);
+  return fstatat(from, path, s, 0);
+}
+
 static int64_t modified(const char *path) { // in nanoseconds; 0: there is none
   struct stat s;
-  if (stat(path, &s) || !S_ISREG(s.st_mode)) return 0;
+  if (look_from_folder(path, &s) || !S_ISREG(s.st_mode)) return 0;
   return s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec;
 }
 
@@ -204,7 +246,7 @@ static Look look_of(const struct stat *s) {
 }
 static Look look_at(const char *path) {
   struct stat s;
-  return stat(path, &s) || !S_ISREG(s.st_mode) ? (Look){0} : look_of(&s);
+  return look_from_folder(path, &s) || !S_ISREG(s.st_mode) ? (Look){0} : look_of(&s);
 }
 static uint64_t stamp_of(const char *path, int64_t *newest) {
   Look look = look_at(path);
@@ -215,7 +257,8 @@ static uint64_t stamp_of(const char *path, int64_t *newest) {
 // Appends the file, and leaves `slack` zero bytes after it. 0: there is none.
 // `look`: what it was like before it was read.
 static int read_and_look(Buf *b, const char *path, size_t slack, Look *look) {
-  int f = open_file(path, O_RDONLY, 0);
+  const char *name = path;
+  int from = near_folder(&name), f = open_file(from, name, O_RDONLY, 0);
   if (f < 0) {
     if (errno == ENOENT) return 0;
     fail("%s: %s", path, strerror(errno));
@@ -258,8 +301,9 @@ static void make_folder_of(const char *path) {
 static int open_to_write(const char *path) {
   // Without O_TRUNC: ext4 waits for the disk when a file is emptied and written
   // again, which took 4 times as long as all the rest
-  int f = open_file(path, O_WRONLY | O_CREAT, 0666);
-  for (int i = 0; f < 0 && errno == ENOENT && i < 100; i++) make_folder_of(path), f = open_file(path, O_WRONLY | O_CREAT, 0666);
+  const char *name = path;
+  int from = near_folder(&name), f = open_file(from, name, O_WRONLY | O_CREAT, 0666);
+  for (int i = 0; f < 0 && errno == ENOENT && i < 100; i++) make_folder_of(path), f = open_file(AT_FDCWD, path, O_WRONLY | O_CREAT, 0666);
   if (f < 0) fail("%s: %s", path, strerror(errno));
   return f;
 }
@@ -351,7 +395,9 @@ static int by_text(const void *a, const void *b) { return compare(*(const Str *)
 typedef struct { uint64_t key; Str s; } Keyed;
 static void sort_texts(List *list) {
   size_t n = list->count, shared = n ? list->items[0].n : 0;
-  if (n < 2) return;
+  size_t in_order = 1;
+  while (in_order < n && compare(list->items[in_order - 1], list->items[in_order]) <= 0) in_order++;
+  if (in_order >= n) return;
   for (size_t i = 1; i < n; i++) {
     size_t k = 0, most = list->items[i].n < shared ? list->items[i].n : shared;
     while (k < most && list->items[i].p[k] == list->items[0].p[k]) k++;

@@ -48,6 +48,7 @@ static int64_t shared_time, language_time[LOCALES], asset_time, newest_page; // 
 static int some_same_front; // a page changed, but not what lists show of it
 static Str *outputs; // of each page, by language
 static uint64_t *stamps, *stamps_before; // the same, of its source
+static int64_t started, started_before_this; // when this build and the one that wrote STATE did, by the clock of files
 static uint64_t *front_stamps, *fronts_before; // the same, of what lists show of it
 // Pages with a link to nothing are made again by the next build, which so reports
 // it again. Those of this build, and of the last. `making`: the one that a thread
@@ -160,6 +161,7 @@ typedef struct { const char *root; const List *folders; List *lists; } Listing;
 static void list_folder(void *with, size_t i) {
   Listing *listing = with;
   find_files(&listing->lists[i], listing->root, listing->folders->items[i], 0, NULL);
+  sort_texts(&listing->lists[i]);
 }
 static List many_files_in(const char *root) {
   List list = {0}, folders = {0};
@@ -167,7 +169,9 @@ static List many_files_in(const char *root) {
   for (size_t at = 0; at < folders.count; at++) {
     size_t left = folders.count - at;
     if (list.count > 256 && left > 1) {
+      // In the order of the folders, mostly all files are in order too
       List rest = {folders.items + at, left, left}, *lists = alloc(left * sizeof(List));
+      sort_texts(&rest);
       in_parallel(left, 1, list_folder, &(Listing){root, &rest, lists});
       for (size_t i = 0; i < left; i++) for (size_t k = 0; k < lists[i].count; k++) push(&list, lists[i].items[k]);
       break;
@@ -417,6 +421,9 @@ static void load_routes(Json *routes, Names2 names, int depth) {
   }
 }
 
+static Str without_kind(Str file) {
+  return (Str){file.p, file.n - (ends(file, S(".md")) ? 3 : ends(file, S(".html")) ? 5 : 0)};
+}
 static List eta_pages; // not made: they have to be .html, and not Eta
 static void load_pages(Json *config) {
   read_drafts();
@@ -429,6 +436,11 @@ static void load_pages(Json *config) {
   load_routes(routes, (Names2){0}, 0);
   room_for_pages(page_count + files.count);
   for (size_t i = 0; i < files.count; i++) {
+    // Of many pages the table is not in the cache: asked for before it is needed
+    if (i + 16 < files.count) {
+      Str next = without_kind(files.items[i + 16]);
+      PREFETCH(&page_index[hash(next) & (index_room - 1)]);
+    }
     Str key = files.items[i];
     int markdown = ends(key, S(".md")), own = -1;
     if (!markdown && !ends(key, S(".html"))) {
@@ -890,6 +902,7 @@ typedef struct {
   int has_plain;
 } Text;
 
+typedef struct { Str path; int files, is_untouched; } OutputFolder;
 typedef struct { size_t from, to; Str id, written; int is_there; } Anchor; // a link to a heading, from a page to a page: places in `outputs`
 typedef struct {
   Buf source, noted, html, small, title, body, toc;
@@ -901,6 +914,8 @@ typedef struct {
   int made, same, planned, makes_extras;
   Anchor *anchors;
   size_t anchor_count, anchor_room;
+  OutputFolder outputs[LOCALES]; // the last one
+  int touched; // how many pages are in folders that changed
 } Worker;
 typedef struct { Page *page; int l; Str title, body, toc; Fields *fields; } Now;
 
@@ -1085,9 +1100,25 @@ static void index_paths(void) {
   path_index = alloc(path_room * sizeof(int));
   for (size_t i = 0; i < page_count; i++) {
     for (int l = 0; l < locale_count; l++) {
+      if (i + 16 < page_count) PREFETCH(&path_index[hash(pages[i + 16].path[l]) & (path_room - 1)]);
       if (pages[i].file[l].n && pages[i].path[l].n) path_index[place_of_path(pages[i].path[l])] = i * LOCALES + l + 1;
     }
   }
+}
+// 0: no page has that path, else its place * LOCALES + the language + 1. Only what
+// makes a page asks: for an unchanged site there is no index
+static int page_at(Str path) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  static int is_made;
+  if (!LATEST(is_made)) {
+    pthread_mutex_lock(&lock);
+    if (!is_made) {
+      index_paths();
+      SHARE(is_made, 1);
+    }
+    pthread_mutex_unlock(&lock);
+  }
+  return path_index[place_of_path(path)];
 }
 
 static void add_anchor(Worker *w, size_t to, Str id, Str written);
@@ -1099,7 +1130,7 @@ static void check_link(Worker *w, Str url, Str link, Str source) { // source: th
   const char *anchor = memchr(url.p + n, '#', url.n - n);
   Str id = anchor ? from(url, anchor + 1 - url.p) : S("");
   url.n = n;
-  int to = path_index[place_of_path(memchr(url.p, '%', n) || memchr(url.p, '&', n) ? decoded(url) : url)];
+  int to = page_at(memchr(url.p, '%', n) || memchr(url.p, '&', n) ? decoded(url) : url);
   if (to && id.n) add_anchor(w, (size_t)(to - 1) / LOCALES * locale_count + (to - 1) % LOCALES, id, link);
   if (to) return;
   // Not a page: looked at once all is made
@@ -1153,6 +1184,31 @@ static void read_page(Worker *w, Page *page, int l) {
   look_at_source(page - pages, l, &look);
   unix_lines(&w->source);
 }
+
+// Whether all files in a folder of dist/ are as the build that wrote STATE left them,
+// without looking at each: a folder changes when one is made, moved or deleted in
+// it. Two seconds, as some file systems only know those.
+enum { MANY = 256 }; // pages. For fewer it takes as long to look
+static int is_as_left(const char *folder) {
+  struct stat s;
+  if (stat(folder, &s)) return 0;
+  return s.st_ctim.tv_sec * 1000000000LL + s.st_ctim.tv_nsec < started_before_this - 2000000000LL;
+}
+static int is_there_still(Worker *w, int l, Str output) {
+  const char *slash = memrchr(output.p, '/', output.n);
+  size_t n = slash - output.p;
+  OutputFolder *folder = &w->outputs[l];
+  if (folder->path.n != n || memcmp(folder->path.p, output.p, n)) *folder = (OutputFolder){.path = {output.p, n}};
+  // Many folders with one file in each: then a file takes less
+  if (++folder->files < 4) return 0;
+  if (folder->files == 4) {
+    char *path = zero_ended(folder->path);
+    folder->is_untouched = is_as_left(path);
+    for (char *p = path + n; folder->is_untouched && p > path; p--) if (*p == '/') *p = 0, folder->is_untouched = is_as_left(path);
+  }
+  w->touched += !folder->is_untouched;
+  return folder->is_untouched;
+}
 static void make_page(Worker *w, Page *page) {
   Str read = {0}, parsed = {0}, source = {0}, template = {0};
   Node *nodes = NULL;
@@ -1171,7 +1227,7 @@ static void make_page(Worker *w, Page *page) {
     stamps[at] = look.stamp, front_stamps[at] = fronts_before[at];
     if (look.time > newest) newest = look.time;
     if (!must && stamps[at] == stamps_before[at] && !(page->lists[l] && listed_changed) &&
-        (is_known || modified(output.p) > newest)) { // at the same instant: it may be older
+        (is_known || (newest < started_before_this && is_there_still(w, l, output)) || modified(output.p) > newest)) { // at the same instant: it may be older
       // Newer than the page that changed, or the next build would make it
       if (page->lists[l] && some_same_front) utimensat(AT_FDCWD, output.p, NULL, 0);
       w->same++;
@@ -1278,6 +1334,7 @@ static void own_files(void) {}
 static void *work(void *arg) {
   Worker *w = arg;
   if (w != workers) own_files(); // the main one has the connections of `dev`
+  near.is_on = 1;
   w->markdown = md_new();
   if (w->makes_extras) make_extras();
   size_t pieces = (page_count + AT_A_TIME - 1) / AT_A_TIME;
@@ -1290,6 +1347,7 @@ static void *work(void *arg) {
       }
     }
   }
+  leave_folders();
   return NULL;
 }
 
@@ -1554,6 +1612,13 @@ static int build(void) { // returns what the program does
   struct timespec start, stop;
   clock_gettime(CLOCK_MONOTONIC, &start);
   started_before(&start);
+  struct timespec now;
+#ifdef CLOCK_REALTIME_COARSE
+  clock_gettime(CLOCK_REALTIME_COARSE, &now);
+#else
+  clock_gettime(CLOCK_REALTIME, &now);
+#endif
+  started = now.tv_sec * 1000000000LL + now.tv_nsec;
   md_start();
   shared_stamp = hash(S(VERSION));
   shared("routes.config.json");
@@ -1592,7 +1657,6 @@ static int build(void) { // returns what the program does
   load_tags();
   if (makes_folders) paths_as_folders();
   shared_beside_pages();
-  index_paths();
   check_redirects(), check_feeds();
   compare_with_last();
   prepare_search();
@@ -1606,11 +1670,12 @@ static int build(void) { // returns what the program does
   workers[0].makes_extras = 1;
   if (make_all || remake || page_count * locale_count > 256) start_helpers();
   work(&workers[0]);
-  int made = 0, unchanged = 0;
+  int made = 0, unchanged = 0, touched = 0;
   for (int i = 0; i < threads; i++) {
     if (i && has_helpers) pthread_join(helpers[i], NULL);
     made += workers[i].made;
     unchanged += workers[i].same;
+    touched += workers[i].touched;
   }
   if (draft_found && !is_dev) write_drafts(), build_again(&start);
   if (makes_search && (made || state_changed)) write_search();
@@ -1618,7 +1683,9 @@ static int build(void) { // returns what the program does
   write_drafts();
   int problems = report(workers, threads);
   if (all_mistaken) shared_stamp = 0;
-  if (made || state_changed || problems) write_file(STATE, page_list()), unlink(UNFINISHED);
+  // They were looked at one by one: the next build can believe the folders
+  int renews = !is_dev && touched > MANY && started > started_before_this + 2000000000LL;
+  if (made || state_changed || problems || renews) write_file(STATE, page_list()), unlink(UNFINISHED);
   clock_gettime(CLOCK_MONOTONIC, &stop);
   double us = (stop.tv_sec - start.tv_sec) * 1e6 + (stop.tv_nsec - start.tv_nsec) / 1e3;
   printf("%d pages made, %d unchanged, in %.*f %s\n", made, unchanged, us >= 1e4 && us < 1e5, us < 1e4 ? us : us / 1e3, us < 1e4 ? "µs" : "ms");

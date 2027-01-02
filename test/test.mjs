@@ -1203,6 +1203,43 @@ test("lists of pages, newest first, follow their pages", () => {
   assert.match(page("en/news.html"), /\[Old &amp; new 2026-01-01 [^\]]*\]\[Newer/);
 });
 
+test("with many pages, outputs that are gone are made again", async () => {
+  // Then it looks at the folders of dist/ and not at each file, once they are two seconds old
+  const files = Object.fromEntries(
+    Array.from({ length: 400 }, (_, i) => [
+      `src/pages/${["a", "a/b", "a-c"][i % 3]}/p${i}.md`,
+      `# P${i}\n\n[next](/en/a/p${(i * 3) % 399})\n`,
+    ]),
+  );
+  const { dir, page, edit } = site(files);
+  const at = (path) => join(dir, "dist/en", path);
+  const wait = () => new Promise((done) => setTimeout(done, 2100));
+  const all = made(build(dir));
+  await wait();
+  assert.equal(made(build(dir)), 0);
+  await wait();
+  assert.equal(made(build(dir)), 0);
+  const steps = [
+    [1, () => rmSync(at("a/p0.html"))],
+    [1, () => renameSync(at("a/b/p1.html"), at("a/b/other.html"))],
+    [133, () => rmSync(at("a-c"), { recursive: true })],
+    [133, () => (renameSync(at("a/b"), at("moved")), mkdirSync(at("a/b")))],
+    [266, () => (renameSync(at("a"), at("moved2")), mkdirSync(at("a/b"), { recursive: true }))],
+    [1, () => edit({ "src/pages/a/p3.md": "# Edited\n" })],
+  ];
+  for (const [count, change] of steps) {
+    change();
+    const now = made(build(dir));
+    assert.ok(now === count || now === count + 1, `${now} made, and not ${count}: ${change}`);
+    assert.equal(made(build(dir)), 0);
+    for (const file of Object.keys(files))
+      assert.ok(existsSync(at(file.slice(10, -2) + "html")), file);
+  }
+  assert.match(page("en/a/p3.html"), /Edited/);
+  rmSync(join(dir, "dist"), { recursive: true });
+  assert.equal(made(build(dir)), all);
+});
+
 test("a dead link in a layout is told once, and where it is", () => {
   // Not under the name of a page, which would be another one in each build
   const pages = Array.from({ length: 40 }, (_, i) => [
