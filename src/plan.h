@@ -14,6 +14,7 @@ typedef struct {
   Value a, b;
   int differs, is_href, in_text, in_tag, is_raw, may_double; // in_tag: and not in quotes; may_double: starts with a space that may be one too many
   size_t to;
+  struct Stretch *stretch; // starts here
 } Step;
 typedef struct Plan {
   Step *steps;
@@ -44,6 +45,7 @@ static void add_mark(Buf *b, size_t step) {
   add(b, (Str){mark, MARK_SIZE});
 }
 
+static void find_stretches(Plan *plan);
 static Plan *make_plan(Program *program, int l) {
   size_t count = program->count;
   Op *ops = program->ops;
@@ -160,7 +162,127 @@ static Plan *make_plan(Program *program, int l) {
     add(&out, rest);
     steps[i].text = as_str(out);
   }
+  find_stretches(plan);
   return plan;
+}
+
+// ---- Menus
+//
+// `{{ if item.path == page.path }}` for each of 1,000 items is a thousand questions
+// for each page, to which one answer is yes. So a stretch of texts and of such tests
+// is made once as if no value was ever the same. A page looks its values up, and
+// only goes through the tests that are about one of them.
+
+#define MOST_ASKED 4 // different values: page.path, nav.section…
+typedef struct { size_t step, at, next, next_at; } Test; // the steps of it and of some text after it; and where both are in `text`
+typedef struct Stretch {
+  size_t end;
+  Str text;
+  Test *tests;
+  int asked;
+  Value values[MOST_ASKED];
+  Names with[MOST_ASKED];          // what they are compared with
+  struct { uint32_t *tests; size_t count, room; } *about[MOST_ASKED]; // the tests with that one, in order
+} Stretch;
+
+static Str value_of(Value *v, Now *now);
+// Steps that are texts and tests. Without `now` no value is the same as another.
+static void run_steps(Step *steps, size_t i, size_t end, Now *now, Buf *out) {
+  for (; i < end; i++) {
+    Step *step = &steps[i];
+    if (step->type == P_TEXT) {
+      add(out, step->may_double && (!out->n || out->p[out->n - 1] == ' ') ? from(step->text, 1) : step->text);
+    } else if (step->type == P_JUMP || (now ? same(value_of(&step->a, now), value_of(&step->b, now)) : 0) == step->differs) {
+      i = step->to - 1;
+    }
+  }
+}
+
+static int is_same_value(Value *a, Value *b) { return a->kind == b->kind && a->locale == b->locale && same(a->text, b->text); }
+// Whether a test is of a value with a known text; `which`: of the values that are asked for
+static int is_simple_test(Stretch *s, Step *step, int *which, Str *with) {
+  if (step->type != P_UNLESS || step->differs == 2 || step->a.prefix.n || step->b.prefix.n) return 0;
+  Value *value = step->a.kind == CONSTANT ? &step->b : &step->a, *other = value == &step->a ? &step->b : &step->a;
+  if (value->kind == CONSTANT || value->kind == F_TAGS || other->kind != CONSTANT) return 0;
+  for (*which = 0; *which < s->asked; ++*which) if (is_same_value(&s->values[*which], value)) break;
+  if (*which == MOST_ASKED) return 0;
+  if (*which == s->asked) s->values[s->asked++] = *value;
+  *with = other->text;
+  return 1;
+}
+static void add_test(Stretch *s, int which, Str with, uint32_t test) {
+  int at = found_in(&s->with[which], with);
+  if (at < 0) {
+    at = s->with[which].list.count;
+    add_name(&s->with[which], with);
+    if (!(at & (at - 1))) s->about[which] = realloc(s->about[which], (at ? 2 * at : 1) * sizeof(**s->about));
+    memset(&s->about[which][at], 0, sizeof(**s->about));
+  }
+  __typeof__(*s->about) about = &s->about[which][at];
+  if (about->count && about->tests[about->count - 1] == test) return;
+  if (about->count == about->room) about->tests = realloc(about->tests, (about->room = about->room * 2 + 1) * sizeof(uint32_t));
+  about->tests[about->count++] = test;
+}
+
+// A stretch starts after a text, so that the character before it is known
+static void find_stretches(Plan *plan) {
+  Step *steps = plan->steps;
+  size_t *jumped = alloc((plan->count + 1) * sizeof(size_t)); // from where first, + 1
+  for (size_t i = 0; i < plan->count; i++) if ((steps[i].type == P_JUMP || steps[i].type == P_UNLESS) && !jumped[steps[i].to]) jumped[steps[i].to] = i + 1;
+  for (size_t start = 1, i; start < plan->count; start = i + 1) {
+    i = start;
+    if (steps[start].type != P_UNLESS || steps[start - 1].type != P_TEXT || steps[start - 1].text.n < 2 || jumped[start]) continue;
+    Stretch s = {0};
+    size_t count = 0, room = 0;
+    Buf out = {0};
+    add_char(&out, steps[start - 1].text.p[steps[start - 1].text.n - 1]);
+    while (i < plan->count && !(jumped[i] && jumped[i] <= start)) {
+      size_t end = i + 1, from = i;
+      if (steps[i].type == P_UNLESS) {
+        int which, fits = 1;
+        Str with;
+        end = steps[i].to;
+        for (size_t k = i; k < end && fits; k++) { // it, what is in it, and in its `else`
+          fits = steps[k].type == P_TEXT || steps[k].type == P_JUMP || is_simple_test(&s, &steps[k], &which, &with);
+          if (steps[k].type == P_JUMP || steps[k].type == P_UNLESS) end = steps[k].to > end ? steps[k].to : end;
+        }
+        if (!fits) break;
+        if (count == room) s.tests = realloc(s.tests, (room = room * 2 + 16) * sizeof(Test));
+        for (size_t k = i; k < end; k++) if (is_simple_test(&s, &steps[k], &which, &with)) add_test(&s, which, with, count);
+        s.tests[count++] = (Test){.step = i, .at = out.n - 1};
+      } else if (steps[i].type != P_TEXT) {
+        break;
+      }
+      run_steps(steps, from, end, NULL, &out);
+      // After two characters it is known again what comes before the next
+      if (steps[i].type == P_TEXT && steps[i].text.n > 1) for (size_t k = count; k-- && !s.tests[k].next;) s.tests[k].next = end, s.tests[k].next_at = out.n - 1;
+      i = end;
+    }
+    if (count < 4) continue;
+    s.end = i, s.text = from(as_str(out), 1);
+    for (size_t k = count; k-- && !s.tests[k].next;) s.tests[k].next = i, s.tests[k].next_at = s.text.n;
+    *(steps[start].stretch = alloc(sizeof(Stretch))) = s;
+  }
+}
+static void add_stretch(Step *steps, size_t start, Now *now, Buf *out) {
+  Stretch *s = steps[start].stretch;
+  const uint32_t *next[MOST_ASKED], *end[MOST_ASKED];
+  for (int v = 0; v < s->asked; v++) {
+    int at = found_in(&s->with[v], value_of(&s->values[v], now));
+    next[v] = at < 0 ? NULL : s->about[v][at].tests, end[v] = at < 0 ? NULL : next[v] + s->about[v][at].count;
+  }
+  size_t at = 0, step = start; // all before is there
+  for (;;) {
+    int first = -1;
+    for (int v = 0; v < s->asked; v++) if (next[v] < end[v] && (first < 0 || *next[v] < *next[first])) first = v;
+    if (first < 0) break;
+    Test *test = &s->tests[*next[first]++];
+    if (test->next <= step) continue;
+    if (test->step > step) add(out, (Str){s->text.p + at, test->at - at}), step = test->step;
+    run_steps(steps, step, test->next, now, out);
+    step = test->next, at = test->next_at;
+  }
+  add(out, from(s->text, at));
 }
 
 // ---- A page's text
@@ -260,6 +382,7 @@ static int follow(Plan *plan, Worker *w, Now *now) {
   out->n = 0;
   for (size_t i = 0; i < plan->count; i++) {
     Step *step = &plan->steps[i];
+    if (step->stretch) { add_stretch(plan->steps, i, now, out), i = step->stretch->end - 1; continue; }
     switch (step->type) {
       case P_TEXT:
         add(out, step->may_double && (!out->n || out->p[out->n - 1] == ' ') ? from(step->text, 1) : step->text);

@@ -16,7 +16,7 @@
 #endif
 
 #define LOCALES 16
-#define VERSION "0.1.5"
+#define VERSION "0.1.6"
 #define THREADS 64
 
 typedef struct {
