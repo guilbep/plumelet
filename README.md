@@ -336,7 +336,7 @@ The Markdown mostly stays as it is: notes with `!!!` and `???`, tables, lists to
 
 1. `plumelet new --docs my-docs` makes the site, with a menu, a search and a dark mode.
 2. Copy what is in `docs/` to `my-docs/src/pages`.
-3. Write `nav` into `routes.config.json`: a page is `{ "key": "guide/install", "title": "Install" }`, its file without `.md`, and a section is `{ "section": "Guide", "pages": [ … ] }`. Two levels deep.
+3. The menu comes from the folders. For another order, write `nav` into `routes.config.json`: a page is `{ "key": "guide/install", "title": "Install" }`, its file without `.md`, and a section is `{ "section": "Guide", "pages": [ … ] }`. Two levels deep.
 4. In `site.json`, `"folders": true` keeps addresses as `/guide/install/`. `"diagrams": true` and `"highlight": true` are the same as there.
 5. `plumelet my-docs` names links, headings and images that lead nowhere. Links to a heading with a sign in it change: "AI & tools" is `#ai--tools`, as on GitHub, and not `#ai-tools`.
 
@@ -360,6 +360,18 @@ The Markdown mostly stays as it is: notes with `!!!` and `???`, tables, lists to
   { "key": "Docker basics", "title": "Docker" },
   { "section": "Servers", "pages": [{ "key": "traefik", "title": "Traefik" }] } ] }
 ```
+
+Or it takes the pages of a folder, and a new file is in the menu without another change:
+
+```json
+{ "section": "Guide", "folder": "guide" }
+```
+
+- A title is that of the page. The order is `order: 1` in the frontmatter, then the name.
+- A folder in it is an inner section. Its name, and that of a section without `section`, is the title of `guide.md` or `guide/index.md`, or else the folder's.
+- `{ "folder": "." }` is the whole site: each folder is a section.
+- It mixes with what you write: pages in `pages` come first, and what is listed anywhere by hand is not repeated. `{ "key": "guide/old", "hidden": true }` leaves one out.
+- The title of an `.html` page is not known there, only its name: list it by hand.
 
 | In a layout | |
 | - | - |
@@ -412,6 +424,7 @@ When somebody needs it: other diagrams than flowcharts, `localesMeta`, and a 404
 | `plumelet.c` | pages, templates at work, links, files |
 | `plan.h` | layouts worked out before the pages |
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
+| `menu.h`, `briefs.h` | a menu from folders, and what is known of pages before they are made |
 | `tags.h`, `feeds.h` | a page for each tag, and RSS |
 | `anchors.h` | links to headings that are not there |
 | `drafts.h` | pages that are not in a build yet |

@@ -220,82 +220,7 @@ static int is_shown_beside(Str file) {
   return 0;
 }
 
-// `sections`: those around these routes, which are of two levels
-static void load_routes(Json *routes, Json *sections[2], int depth) {
-  for (Json *r = routes ? routes->child : NULL; r; r = r->next) {
-    Json *path = get(r, S("path")), *inside = get(r, S("pages"));
-    if (inside) {
-      if (depth == 2) fail("routes.config.json: sections are at most two levels deep");
-      sections[depth] = get(r, S("section"));
-      if (!sections[depth]) fail("routes.config.json: `pages` needs a `section`, its name");
-      load_routes(inside, sections, depth + 1);
-      continue;
-    }
-    Page *page = page_with(text_for(get(r, S("key")), S("")));
-    Json *priority = get(r, S("priority"));
-    if (priority) page->priority = priority->text;
-    page->hidden = is(get(r, S("hidden")), "true"), page->is_listed = 1;
-    for (int l = 0; l < locale_count; l++) {
-      Str p = text_for(path, locales[l]);
-      page->title[l] = text_for(get(r, S("title")), locales[l]);
-      if (!p.n && depth) p = GLUE(S("/"), same(page->key, S("index")) ? S("") : page->key); // where its file is
-      if (p.n) page->path[l] = GLUE(bases[l], p);
-      if (depth) page->section[l] = text_for(sections[0], locales[l]);
-      if (depth == 2) page->group[l] = text_for(sections[1], locales[l]);
-    }
-  }
-}
-
-static Names drafts;
-static List eta_pages; // not made: they have to be .html, and not Eta
 static void mix(uint64_t *all, uint64_t stamp);
-static void read_drafts(void);
-static void load_pages(Json *config) {
-  read_drafts();
-  load_routes(get(config, S("routes")), (Json *[2]){0}, 0);
-  List files = many_files_in("src/pages");
-  room_for_pages(page_count + files.count);
-  for (size_t i = 0; i < files.count; i++) {
-    Str key = files.items[i];
-    int markdown = ends(key, S(".md")), own = -1;
-    if (!markdown && !ends(key, S(".html"))) {
-      if (ends(key, S(".eta"))) push(&eta_pages, key);
-      if (is_shown_beside(key)) push(&beside_pages, key);
-      continue;
-    }
-    if (!is_dev && drafts.list.count && found_in(&drafts, key) >= 0) continue;
-    key.n -= markdown ? 3 : 5;
-    for (int l = 0; l < locale_count && own < 0; l++) {
-      if (key.n > locales[l].n && ends(key, locales[l]) && key.p[key.n - locales[l].n - 1] == '.') own = l;
-    }
-    if (own >= 0) key.n -= locales[own].n + 1;
-    Page *page = page_with(key);
-    if (own < 0 ? page->general : page->own[own]) {
-      fail("src/pages/%.*s: there is a .md and a .html for this page", ARG(files.items[i]));
-    }
-    if (own < 0) page->general = 1;
-    else page->own[own] = 1;
-    for (int l = 0; l < locale_count; l++) {
-      if (own == l || (own < 0 && !page->file[l].n)) page->file[l] = files.items[i], page->markdown[l] = markdown;
-      if (page->path[l].p) continue;
-      if (page->title[l].p) continue; // listed, without a path in this language
-      page->path[l] = GLUE(bases[l], S("/"), same(key, S("index")) ? S("") : key);
-    }
-  }
-  // Listed in routes.config.json, a draft would be in menus and sitemaps
-  for (size_t i = 0; i < drafts.list.count && !is_dev; i++) {
-    Str key = drafts.list.items[i];
-    mix(&shared_stamp, hash(key)); // without this file, its page may be back
-    key.n -= 3;
-    int own = -1;
-    for (int l = 0; l < locale_count && own < 0; l++) {
-      if (key.n > locales[l].n && ends(key, locales[l]) && key.p[key.n - locales[l].n - 1] == '.') own = l;
-    }
-    if (own >= 0) key.n -= locales[own].n + 1;
-    Page *page = find_page(key);
-    for (int l = 0; page && l < locale_count; l++) if (!page->file[l].n) page->path[l] = (Str){0};
-  }
-}
 
 // `"folders": true`: each page is in a folder, `/about/` and about/index.html,
 // which a host serves that knows nothing of `/about`.
@@ -441,6 +366,89 @@ static Items pages_in(Str folder, int l) { // read once, for all that list them
   pthread_mutex_unlock(&lists_lock);
   return list.items;
 }
+#include "briefs.h"
+#include "menu.h"
+
+// `names`: of the sections around these routes, which are of two levels
+static void load_routes(Json *routes, Names2 names, int depth) {
+  for (Json *r = routes ? routes->child : NULL; r; r = r->next) {
+    Json *path = get(r, S("path")), *inside = get(r, S("pages")), *section = get(r, S("section"));
+    int has_folder = get(r, S("folder")) != NULL;
+    if (inside || has_folder) {
+      Str folder = has_folder ? folder_in(r) : S("");
+      int is_section = section || inside || folder.n;
+      if (is_section && depth == 2) fail("routes.config.json: sections are at most two levels deep");
+      if (!section && is_section && !folder.n) fail("routes.config.json: `pages` needs a `section`, its name");
+      if (section) for (int l = 0; l < locale_count; l++) names[depth][l] = text_for(section, locales[l]);
+      else if (is_section) name_of_folder(folder, names, depth);
+      if (inside) load_routes(inside, names, depth + 1);
+      // No page there: the name is wrong, or the folder is still empty
+      if (has_folder && folder.n && access(GLUE(S("src/pages/"), folder).p, F_OK)) fail("routes.config.json: there is no folder src/pages/%.*s", ARG(folder));
+      if (has_folder) place_folder(folder, names, depth + is_section);
+      continue;
+    }
+    Page *page = page_with(text_for(get(r, S("key")), S("")));
+    Json *priority = get(r, S("priority"));
+    if (priority) page->priority = priority->text;
+    page->hidden = is(get(r, S("hidden")), "true"), page->is_listed = 1;
+    for (int l = 0; l < locale_count; l++) {
+      Str p = text_for(path, locales[l]);
+      page->title[l] = text_for(get(r, S("title")), locales[l]);
+      if (!p.n && depth) p = GLUE(S("/"), same(page->key, S("index")) ? S("") : page->key); // where its file is
+      if (p.n) page->path[l] = GLUE(bases[l], p);
+      if (depth) page->section[l] = names[0][l];
+      if (depth == 2) page->group[l] = names[1][l];
+    }
+  }
+}
+
+static List eta_pages; // not made: they have to be .html, and not Eta
+static void load_pages(Json *config) {
+  read_drafts();
+  List files = many_files_in("src/pages");
+  Json *routes = get(config, S("routes"));
+  int has_folders = find_listed(routes), has_tags = 0;
+  for (size_t i = 0; i < files.count && !has_tags; i++) has_tags = memmem(files.items[i].p, files.items[i].n, "[tag]", 5) != NULL;
+  if (has_folders || has_tags) load_briefs(&files);
+  if (has_folders) find_sources(&files);
+  load_routes(routes, (Names2){0}, 0);
+  room_for_pages(page_count + files.count);
+  for (size_t i = 0; i < files.count; i++) {
+    Str key = files.items[i];
+    int markdown = ends(key, S(".md")), own = -1;
+    if (!markdown && !ends(key, S(".html"))) {
+      if (ends(key, S(".eta"))) push(&eta_pages, key);
+      if (is_shown_beside(key)) push(&beside_pages, key);
+      continue;
+    }
+    if (!is_dev && drafts.list.count && found_in(&drafts, key) >= 0) continue;
+    key.n -= markdown ? 3 : 5;
+    key = without_language(key, &own);
+    Page *page = page_with(key);
+    if (own < 0 ? page->general : page->own[own]) {
+      fail("src/pages/%.*s: there is a .md and a .html for this page", ARG(files.items[i]));
+    }
+    if (own < 0) page->general = 1;
+    else page->own[own] = 1;
+    for (int l = 0; l < locale_count; l++) {
+      if (own == l || (own < 0 && !page->file[l].n)) page->file[l] = files.items[i], page->markdown[l] = markdown;
+      if (page->path[l].p) continue;
+      if (page->title[l].p) continue; // listed, without a path in this language
+      page->path[l] = GLUE(bases[l], S("/"), same(key, S("index")) ? S("") : key);
+    }
+  }
+  // Listed in routes.config.json, a draft would be in menus and sitemaps
+  for (size_t i = 0; i < drafts.list.count && !is_dev; i++) {
+    Str key = drafts.list.items[i];
+    mix(&shared_stamp, hash(key)); // without this file, its page may be back
+    key.n -= 3;
+    int own = -1;
+    key = without_language(key, &own);
+    Page *page = find_page(key);
+    for (int l = 0; page && l < locale_count; l++) if (!page->file[l].n) page->path[l] = (Str){0};
+  }
+}
+
 static Str replace_all(Str s, Str what, Str by);
 #include "tags.h"
 
@@ -1539,7 +1547,6 @@ static int build(void) { // returns what the program does
   shared_assets();
   load_pages(config);
   load_tags();
-  if (draft_found && !is_dev) write_drafts(), build_again(&start);
   if (makes_folders) paths_as_folders();
   shared_beside_pages();
   index_paths();

@@ -5,11 +5,6 @@
 //
 // Each tag then is a page as the others: in sitemaps, in each language that has it.
 // Included by plumelet.c, after the lists of pages.
-//
-// Which pages there are is known before one is made. So that not all files are read
-// for that each time, PAGE_TAGS has a line for each of them: whether it is a draft, its
-// name, its tags and its stamp. Without such a template nothing of this is done.
-#define PAGE_TAGS ".plumelet/tags"
 
 typedef struct { Str key, title, file; size_t count, last; Items items; } Tag; // `file`: the first page that has it; `last`: the last one, + 1
 typedef struct { Names keys; Tag *tags; size_t room; int is_read; } Tags;
@@ -50,37 +45,6 @@ static Str key_of_tag(Str tag) {
   return (Str){key, n};
 }
 
-typedef struct { size_t at; int l; Str tags; uint64_t stamp; int is_draft; } Tagged; // one file
-typedef struct { Tagged *files; Names names; Str *lines; } Tagging;
-static void read_tags_of(void *with, size_t i) {
-  Tagging *all = with;
-  Tagged *one = &all->files[i];
-  Str file = pages[one->at].file[one->l], path = GLUE(S("src/pages/"), file);
-  int at = found_in(&all->names, file);
-  Look look = {0};
-  if (at >= 0) {
-    Str line = all->lines[at];
-    uint64_t was = take_stamp(&line);
-    if (!as_before(S("src/pages/"), file)) look = look_at(path.p);
-    else look.stamp = was;
-    if (was && look.stamp == was) {
-      one->stamp = was, one->is_draft = *line.p == 'd', one->tags = from(line, file.n + 3);
-      return;
-    }
-  }
-  static PER_THREAD Buf b;
-  static PER_THREAD Fields fields;
-  b.n = 0;
-  if (!read_and_look(&b, path.p, 0, &look)) return;
-  unix_lines(&b);
-  read_fields(as_str(b), &fields, file);
-  one->stamp = look.stamp, one->is_draft = is_draft(&fields);
-  Str found = field(&fields, S("tags"));
-  char *flat = zero_ended(found);
-  for (size_t k = 0; k < found.n; k++) if (blank(flat[k])) flat[k] = ' ';
-  one->tags = (Str){flat, found.n};
-}
-
 static void add_tags(size_t at, int l, Str names) {
   Tags *all = &tags[l];
   for (Str name; next_tag(&names, &name);) {
@@ -103,7 +67,7 @@ static void add_tags(size_t at, int l, Str names) {
 static void load_tags(void) {
   int template = -1;
   for (size_t i = 0; i < page_count; i++) {
-    if (!same(pages[i].key, S("[tag]")) && !ends(pages[i].key, S("/[tag]"))) continue;
+    if (!is_tag_template(pages[i].key)) continue;
     if (template >= 0) fail("src/pages has two templates for tags: %.*s and %.*s", ARG(pages[template].key), ARG(pages[i].key));
     template = i;
   }
@@ -112,38 +76,12 @@ static void load_tags(void) {
   tag_folder = (Str){tag_page.key.p, tag_page.key.n - 5};
   for (int l = 0; l < locale_count; l++) if (tag_page.markdown[l]) fail("src/pages/%.*s has to be .html: it is a template", ARG(tag_page.file[l]));
 
-  Buf old = {0};
-  read_into(&old, PAGE_TAGS, 0);
-  Tagging all = {.files = alloc((page_count * locale_count + 1) * sizeof(Tagged))};
-  List lines = {0}, now = {0};
-  for (Str rest = as_str(old); rest.n;) {
-    Str line = next_line(&rest), name = line.n > 2 ? from(line, 2) : S("");
-    const char *tab = name.n ? memchr(name.p, '\t', name.n) : NULL;
-    if (tab) add_name(&all.names, (Str){name.p, tab - name.p}), push(&lines, line);
-  }
-  all.lines = lines.items;
-  size_t count = 0;
   for (size_t i = 0; i < page_count; i++) {
     for (int l = 0; l < locale_count; l++) {
-      int first = 0;
-      while (!same(pages[i].file[first], pages[i].file[l])) first++;
-      if (first == l && pages[i].markdown[l] && pages[i].file[l].n) all.files[count++] = (Tagged){.at = i, .l = l};
+      Brief *brief = pages[i].markdown[l] && pages[i].file[l].n && pages[i].path[l].n ? brief_of(pages[i].file[l]) : NULL;
+      if (brief) add_tags(i, l, brief->tags);
     }
   }
-  in_parallel(count, 32, read_tags_of, &all);
-  for (size_t i = 0; i < count; i++) {
-    Tagged *one = &all.files[i];
-    Page *page = &pages[one->at];
-    Str file = page->file[one->l];
-    if (!one->stamp) continue;
-    Buf line = {0};
-    add(&line, one->is_draft ? S("d ") : S("- ")), add(&line, file), add_char(&line, '\t'), add(&line, one->tags), add_stamp(&line, '\t', one->stamp), add_char(&line, '\n');
-    push(&now, as_str(line));
-    if (one->is_draft) add_draft(file, one->stamp);
-    for (int l = one->l; l < locale_count; l++) if (page->path[l].n && same(page->file[l], file)) add_tags(one->at, l, one->tags);
-  }
-  Str lines_now = glue(now.items, now.count);
-  if (!same(lines_now, as_str(old))) write_file(PAGE_TAGS, lines_now);
 
   // The template is no page itself
   Page *page = &pages[template];

@@ -1,17 +1,28 @@
+---
+order: 1
+---
+
 # Pages and navigation
 
 ## A new page
 
-Create `src/pages/writing/first.md`. Its address is `/writing/first/`. To have it in the menu, add it to `routes.config.json`:
+Create `src/pages/writing/first.md`, with a title:
 
-```json
-{
-  "section": "Writing",
-  "pages": [{ "key": "writing/first", "title": "My first page" }]
-}
+```markdown
+# My first page
 ```
 
-The order there is the order of the menu, and of the links at the end of each page. A section can have sections, one level deep.
+Its address is `/writing/first/`, and it is in the menu. Each folder is a section there, and a folder in a folder a smaller one.
+
+The order is by name. To have a page earlier, give it a number in its first lines. This page has:
+
+```yaml
+---
+order: 1
+---
+```
+
+A section has the name of its folder, or the title of the page `index.md` in it. To write the menu yourself, list the pages in `routes.config.json`.
 
 ## Links and images
 

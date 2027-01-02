@@ -593,6 +593,80 @@ test("the folder of a page that is gone goes too, when it is empty", () => {
   assert.ok(existsSync(join(dir, "dist/en/about/index.html")));
 });
 
+test("a menu from folders", () => {
+  const head = (lines) => `---\n${lines}\n---\ntext\n`;
+  const menu =
+    "{{ each m in menu }}{{ m.section }}/{{ m.starts }}/{{ m.title }}={{ m.path }} {{ end }}";
+  const routes = (list) => JSON.stringify({ basePath: { en: "/en", fr: "/fr" }, routes: list });
+  const { dir, page, edit } = site({
+    "routes.config.json": routes([{ folder: "." }]),
+    "src/layouts/main.html": `${menu}|{{ nav.next.title }}|{{ raw body }}`,
+    "src/pages/index.md": head("title: Home"),
+    "src/pages/about.fr.md": head("title: À propos"),
+    "src/pages/guide.md": head("title: The guide"),
+    "src/pages/guide/b.md": head("title: B\norder: 1.5"),
+    "src/pages/guide/a.md": "# A\n",
+    "src/pages/guide/last-steps/index.md": head("title: Steps\norder: 9"),
+    "src/pages/guide/last-steps/deep/x.md": head("title: X"),
+    "src/pages/guide/draft.md": head("title: Secret\ndraft: true"),
+    "src/pages/only-fr/c.fr.md": head("title: C"),
+    "src/pages/only-fr/some_page.html": "{{ layout main }}",
+  });
+  const shown = (path) => page(path).split("|")[0].trim();
+  const guide = (l) =>
+    `The guide//The guide=/${l}/guide The guide//B=/${l}/guide/b The guide//A=/${l}/guide/a The guide/Steps/Steps=/${l}/guide/last-steps The guide//X=/${l}/guide/last-steps/deep/x`;
+  assert.equal(build(dir).status, 0);
+  assert.equal(
+    shown("en/index.html"),
+    `//Home=/en/ //About=/en/about ${guide("en")} Only fr//Some page=/en/only-fr/some_page`,
+  );
+  assert.equal(
+    shown("fr/index.html"),
+    `//Home=/fr/ //À propos=/fr/about ${guide("fr")} Only fr//C=/fr/only-fr/c Only fr//Some page=/fr/only-fr/some_page`,
+  );
+  assert.match(page("en/guide/b.html"), /\|A\|/);
+  tick();
+  build(dir);
+  assert.match(build(dir).out, /^0 pages made/m);
+
+  edit({ "src/pages/guide/a.md": "# A\n\nmore\n" });
+  assert.match(build(dir).out, /^2 pages made/m);
+  edit({ "src/pages/guide/a.md": "---\norder: 1\n---\n# First\n" });
+  assert.match(build(dir).out, / 0 unchanged/);
+  assert.match(shown("en/index.html"), /First=\S+ The guide\/\/B=/);
+  edit({ "src/pages/guide/new.md": "# New\n" });
+  build(dir);
+  assert.match(shown("fr/about.html"), /New=\/fr\/guide\/new/);
+
+  // With what is written by hand, which comes first, and once
+  edit({
+    "routes.config.json": routes([
+      { key: "guide/b", path: "/bee", title: "Bee" },
+      {
+        section: { en: "Guide", fr: "Le guide" },
+        folder: "guide",
+        pages: [{ key: "guide/new", title: "Newest" }],
+      },
+      { key: "guide/a", hidden: true },
+      { section: "Rest", pages: [{ folder: "./only-fr/" }] },
+    ]),
+  });
+  assert.equal(build(dir).status, 0);
+  assert.equal(
+    shown("en/index.html"),
+    "//Bee=/en/bee Guide//Newest=/en/guide/new Guide//The guide=/en/guide Guide/Steps/Steps=/en/guide/last-steps Guide//X=/en/guide/last-steps/deep/x Rest/Only fr/Some page=/en/only-fr/some_page",
+  );
+  assert.match(shown("fr/index.html"), /Le guide\/\/Newest=/);
+
+  edit({ "routes.config.json": routes([{ folder: "gone" }]) });
+  assert.match(build(dir).out, /there is no folder src\/pages\/gone/);
+  edit({
+    "routes.config.json": routes([{ folder: "guide" }]),
+    "src/pages/guide/b.md": head("order: first"),
+  });
+  assert.match(build(dir).out, /guide\/b.md: the order in a menu is a number, not "first"/);
+});
+
 test("each tag has a page, and a page links to its tags", () => {
   const post = (title, date, tags, more = "") =>
     `---\ntitle: ${title}\ndate: ${date}\ntags: ${tags}\n${more}---\ntext\n`;
