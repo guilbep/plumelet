@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -627,6 +628,58 @@ test("a page that no menu has is told when `allInMenu` says so", () => {
   writeFileSync(join(dir, "site.json"), '{ "checks": "error" }');
   assert.equal(build(dir).status, 0);
 });
+
+// As CI has it: a new checkout, and of the last run only this folder
+test(
+  "a build that only has the cache of images is as one from nothing, and makes none again",
+  { skip: program.endsWith("-dev") },
+  async () => {
+    const { dir } = site({
+      "site.json": '{ "imageWidth": 600 }',
+      "src/layouts/main.html": "{{ raw body }}",
+      "src/pages/about.md": "![a](/assets/images/a.webp) ![b](/assets/images/b.png) ![c](c.jpg)\n",
+      "src/assets/images/a.jpg": await picture(900, "jpeg"),
+      "src/assets/images/b.png": await picture(300, "png"),
+      "src/pages/c.jpg": await picture(700, "jpeg"),
+    });
+    assert.match(build(dir).out, /images? made smaller/);
+    const cache = join(dir, ".plumelet/cache");
+    const checkout = (change) => {
+      const other = mkdtempSync(join(tmpdir(), "plumelet-ci-"));
+      for (const name of ["src", "site.json", "routes.config.json"])
+        cpSync(join(dir, name), join(other, name), { recursive: true });
+      cpSync(cache, join(other, ".plumelet/cache"), { recursive: true });
+      change?.(join(other, ".plumelet/cache"));
+      const { status, out } = build(other);
+      assert.equal(status, 0);
+      assert.deepEqual(files(join(other, "dist")), files(join(dir, "dist")));
+      for (const name of files(join(dir, "dist")))
+        assert.ok(
+          readFileSync(join(other, "dist", name)).equals(readFileSync(join(dir, "dist", name))),
+          name,
+        );
+      rmSync(other, { recursive: true });
+      return out;
+    };
+    assert.doesNotMatch(checkout(), /made smaller/);
+    // Of another version: those have other names
+    assert.match(
+      checkout((folder) => {
+        for (const name of readdirSync(folder))
+          renameSync(join(folder, name), join(folder, `${name}x`));
+      }),
+      /made smaller/,
+    );
+    // Some are missing
+    for (const name of readdirSync(cache)) {
+      assert.match(
+        checkout((folder) => rmSync(join(folder, name))),
+        /1 image made smaller/,
+        name,
+      );
+    }
+  },
+);
 
 test("line ends of Windows", () => {
   const text =
