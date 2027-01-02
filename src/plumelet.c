@@ -8,6 +8,9 @@
 #include "base.h"
 #include "html.h"
 #include "markdown.h"
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include "template.h"
 #include <pthread.h>
 #include <time.h>
@@ -16,7 +19,7 @@
 #endif
 
 #define LOCALES 16
-#define VERSION "0.1.6"
+#define VERSION "0.1.7"
 #define THREADS 64
 
 typedef struct {
@@ -1624,6 +1627,10 @@ static int make_new(const char *folder, int is_docs) {
 #include "help.h"
 
 int main(int argc, char **argv) {
+#ifdef __GLIBC__
+  // Memory in large steps: a thread else asks for 4 KB more, dozens of times
+  mallopt(M_TOP_PAD, 1 << 20), mallopt(M_TRIM_THRESHOLD, 1 << 30), mallopt(M_MMAP_THRESHOLD, 1 << 25);
+#endif
   enum { BUILD, DEV, PREVIEW, NEW } command = BUILD;
   int port = -1, is_docs = 0;
   const char *folder = NULL;

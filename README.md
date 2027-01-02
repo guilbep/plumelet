@@ -435,7 +435,7 @@ When somebody needs it: other diagrams than flowcharts, `localesMeta`, and a 404
 | `sizes.h` | `srcset` for images in Markdown |
 | `docs.h`, `highlight.h`, `diagram.h` | notes, navigation, table of contents and search; colours for code; flowcharts, `groups.h` with subgraphs |
 | `markdown.c` | the fast converter, and what the plugin does after md4c |
-| `index-*.S`, `find-*.S`, `nearest-*.S` | the assembly: AVX-512, AVX2, ARM |
+| `index-*.S`, `find-*.S`, `nearest-*.S`, `md5-*.S` | the assembly: AVX-512, AVX2, ARM |
 | `html.h`, `base.h` | minifying; strings, files, JSON |
 
 In `vendor/` is code of others, part of the program:

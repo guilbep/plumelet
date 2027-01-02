@@ -9,14 +9,16 @@ static int wanted(const char *name, int otherwise) { // a yes or no in site.json
 
 static void add_json_text(Buf *b, Str s) {
   add_char(b, '"');
+  size_t done = 0;
   for (size_t i = 0; i < s.n; i++) {
     unsigned char c = s.p[i];
+    if (c >= 32 && c != '"' && c != '\\') continue; // nearly all
+    add(b, (Str){s.p + done, i - done}), done = i + 1;
     const char *at = c ? strchr("\"\"\\\\\nn\rr\tt\bb\ff", c) : NULL;
-    if (c == '"' || c == '\\') add_char(b, '\\'), add_char(b, c);
-    else if (c < 32 && at) add_char(b, '\\'), add_char(b, at[1]);
-    else if (c < 32) add(b, text("\\u%04x", c));
-    else add_char(b, c);
+    if (at) add_char(b, '\\'), add_char(b, at[1]);
+    else add(b, text("\\u%04x", c));
   }
+  add(b, from(s, done));
   add_char(b, '"');
 }
 static void add_json(Buf *b, Json *json) {

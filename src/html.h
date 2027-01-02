@@ -225,38 +225,61 @@ static Str minify_css(Str css) {
   return trim(as_str(b));
 }
 
+// MD5 of whole blocks
+static void md5_c(uint32_t h[4], const unsigned char *m, size_t blocks) {
+  uint32_t a = h[0], b = h[1], c = h[2], d = h[3], w;
+#define STEP(f, a, b, c, d, k, s, n) memcpy(&w, m + 4 * (k), 4), a += w + n, f(a, b, c, d), a = (a << s | a >> (32 - s)) + b;
+#define F(a, b, c, d) a += ((c ^ d) & b) ^ d
+#define G(a, b, c, d) a += ~d & c, a += d & b // in two, the second waits for b
+#define H(a, b, c, d) a += (c ^ d) ^ b
+#define I(a, b, c, d) a += (b | ~d) ^ c
+  for (; blocks; blocks--, m += 64) {
+    uint32_t a0 = a, b0 = b, c0 = c, d0 = d;
+    STEP(F, a, b, c, d, 0, 7, 0xd76aa478) STEP(F, d, a, b, c, 1, 12, 0xe8c7b756) STEP(F, c, d, a, b, 2, 17, 0x242070db) STEP(F, b, c, d, a, 3, 22, 0xc1bdceee)
+    STEP(F, a, b, c, d, 4, 7, 0xf57c0faf) STEP(F, d, a, b, c, 5, 12, 0x4787c62a) STEP(F, c, d, a, b, 6, 17, 0xa8304613) STEP(F, b, c, d, a, 7, 22, 0xfd469501)
+    STEP(F, a, b, c, d, 8, 7, 0x698098d8) STEP(F, d, a, b, c, 9, 12, 0x8b44f7af) STEP(F, c, d, a, b, 10, 17, 0xffff5bb1) STEP(F, b, c, d, a, 11, 22, 0x895cd7be)
+    STEP(F, a, b, c, d, 12, 7, 0x6b901122) STEP(F, d, a, b, c, 13, 12, 0xfd987193) STEP(F, c, d, a, b, 14, 17, 0xa679438e) STEP(F, b, c, d, a, 15, 22, 0x49b40821)
+    STEP(G, a, b, c, d, 1, 5, 0xf61e2562) STEP(G, d, a, b, c, 6, 9, 0xc040b340) STEP(G, c, d, a, b, 11, 14, 0x265e5a51) STEP(G, b, c, d, a, 0, 20, 0xe9b6c7aa)
+    STEP(G, a, b, c, d, 5, 5, 0xd62f105d) STEP(G, d, a, b, c, 10, 9, 0x02441453) STEP(G, c, d, a, b, 15, 14, 0xd8a1e681) STEP(G, b, c, d, a, 4, 20, 0xe7d3fbc8)
+    STEP(G, a, b, c, d, 9, 5, 0x21e1cde6) STEP(G, d, a, b, c, 14, 9, 0xc33707d6) STEP(G, c, d, a, b, 3, 14, 0xf4d50d87) STEP(G, b, c, d, a, 8, 20, 0x455a14ed)
+    STEP(G, a, b, c, d, 13, 5, 0xa9e3e905) STEP(G, d, a, b, c, 2, 9, 0xfcefa3f8) STEP(G, c, d, a, b, 7, 14, 0x676f02d9) STEP(G, b, c, d, a, 12, 20, 0x8d2a4c8a)
+    STEP(H, a, b, c, d, 5, 4, 0xfffa3942) STEP(H, d, a, b, c, 8, 11, 0x8771f681) STEP(H, c, d, a, b, 11, 16, 0x6d9d6122) STEP(H, b, c, d, a, 14, 23, 0xfde5380c)
+    STEP(H, a, b, c, d, 1, 4, 0xa4beea44) STEP(H, d, a, b, c, 4, 11, 0x4bdecfa9) STEP(H, c, d, a, b, 7, 16, 0xf6bb4b60) STEP(H, b, c, d, a, 10, 23, 0xbebfbc70)
+    STEP(H, a, b, c, d, 13, 4, 0x289b7ec6) STEP(H, d, a, b, c, 0, 11, 0xeaa127fa) STEP(H, c, d, a, b, 3, 16, 0xd4ef3085) STEP(H, b, c, d, a, 6, 23, 0x04881d05)
+    STEP(H, a, b, c, d, 9, 4, 0xd9d4d039) STEP(H, d, a, b, c, 12, 11, 0xe6db99e5) STEP(H, c, d, a, b, 15, 16, 0x1fa27cf8) STEP(H, b, c, d, a, 2, 23, 0xc4ac5665)
+    STEP(I, a, b, c, d, 0, 6, 0xf4292244) STEP(I, d, a, b, c, 7, 10, 0x432aff97) STEP(I, c, d, a, b, 14, 15, 0xab9423a7) STEP(I, b, c, d, a, 5, 21, 0xfc93a039)
+    STEP(I, a, b, c, d, 12, 6, 0x655b59c3) STEP(I, d, a, b, c, 3, 10, 0x8f0ccc92) STEP(I, c, d, a, b, 10, 15, 0xffeff47d) STEP(I, b, c, d, a, 1, 21, 0x85845dd1)
+    STEP(I, a, b, c, d, 8, 6, 0x6fa87e4f) STEP(I, d, a, b, c, 15, 10, 0xfe2ce6e0) STEP(I, c, d, a, b, 6, 15, 0xa3014314) STEP(I, b, c, d, a, 13, 21, 0x4e0811a1)
+    STEP(I, a, b, c, d, 4, 6, 0xf7537e82) STEP(I, d, a, b, c, 11, 10, 0xbd3af235) STEP(I, c, d, a, b, 2, 15, 0x2ad7d2bb) STEP(I, b, c, d, a, 9, 21, 0xeb86d391)
+    a += a0, b += b0, c += c0, d += d0;
+  }
+#undef STEP
+#undef F
+#undef G
+#undef H
+#undef I
+  h[0] = a, h[1] = b, h[2] = c, h[3] = d;
+}
+#if defined(__x86_64__) && !defined(NO_ASSEMBLY)
+void md5_avx512(uint32_t state[4], const unsigned char *data, size_t blocks);
+#endif
+static void md5_blocks(uint32_t h[4], const unsigned char *m, size_t blocks) {
+#if defined(__x86_64__) && !defined(NO_ASSEMBLY)
+  if (md_level >= AVX512) { md5_avx512(h, m, blocks); return; }
+#endif
+  md5_c(h, m, blocks);
+}
+
 // The first 8 digits of the MD5, which the plugin puts in file names
 static Str short_hash(Str data) {
-  static const uint32_t K[64] = {
-    0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,0x698098d8,0x8b44f7af,0xffff5bb1,
-    0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,
-    0xd8a1e681,0xe7d3fbc8,0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,0xfffa3942,
-    0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,
-    0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,
-    0x85845dd1,0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391};
-  static const char R[4][4] = {{7, 12, 17, 22}, {5, 9, 14, 20}, {4, 11, 16, 23}, {6, 10, 15, 21}};
   uint32_t h[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
-  size_t size = (data.n + 8) / 64 * 64 + 64;
-  unsigned char *m = alloc(size);
-  if (data.n) memcpy(m, data.p, data.n);
-  m[data.n] = 0x80;
-  for (int i = 0; i < 8; i++) m[size - 8 + i] = (uint64_t)data.n * 8 >> 8 * i;
-  for (size_t at = 0; at < size; at += 64) {
-    uint32_t w[16], a = h[0], b = h[1], c = h[2], d = h[3];
-    for (int i = 0; i < 16; i++) w[i] = m[at + i * 4] | m[at + i * 4 + 1] << 8 | m[at + i * 4 + 2] << 16 | (uint32_t)m[at + i * 4 + 3] << 24;
-    for (int i = 0; i < 64; i++) {
-      uint32_t f;
-      int g;
-      if (i < 16) f = (b & c) | (~b & d), g = i;
-      else if (i < 32) f = (d & b) | (~d & c), g = (5 * i + 1) % 16;
-      else if (i < 48) f = b ^ c ^ d, g = (3 * i + 5) % 16;
-      else f = c ^ (b | ~d), g = 7 * i % 16;
-      f += a + K[i] + w[g];
-      a = d, d = c, c = b;
-      b += f << R[i / 16][i % 4] | f >> (32 - R[i / 16][i % 4]);
-    }
-    h[0] += a, h[1] += b, h[2] += c, h[3] += d;
-  }
+  size_t whole = data.n / 64, left = data.n % 64, last = left < 56 ? 64 : 128;
+  unsigned char end[128] = {0};
+  md5_blocks(h, (const unsigned char *)data.p, whole);
+  if (left) memcpy(end, data.p + whole * 64, left);
+  end[left] = 0x80;
+  for (int i = 0; i < 8; i++) end[last - 8 + i] = (uint64_t)data.n * 8 >> 8 * i;
+  md5_blocks(h, end, last / 64);
   return text("%02x%02x%02x%02x", h[0] & 255, h[0] >> 8 & 255, h[0] >> 16 & 255, h[0] >> 24);
 }
 

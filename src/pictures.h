@@ -205,7 +205,7 @@ static void make_images(int threads) {
   size_t beside = beside_pages.count;
   pictures = alloc((asset_files.count + beside + 1) * sizeof(Picture));
   to_make = alloc((asset_files.count + beside + 1) * sizeof(*to_make));
-  size_t slow = 0;
+  size_t slow = 0, copied = 0;
   for (size_t i = 0; i < beside + asset_files.count; i++) { // these are in order
     Str name;
     Look look;
@@ -273,7 +273,7 @@ static void make_images(int threads) {
         if (!is_there) p->path = p->webp = (Str){0};
       }
     }
-    if (!p->path.n) to_make[make_count++] = p, slow += p->shrinks, p->waits = 0;
+    if (!p->path.n) to_make[make_count++] = p, slow += p->shrinks, copied += p->size, p->waits = 0;
   }
   many = slow > 20, spare = (size_t)threads > slow;
 
@@ -282,7 +282,10 @@ static void make_images(int threads) {
   pthread_attr_t attributes;
   pthread_attr_init(&attributes);
   pthread_attr_setstacksize(&attributes, 8 << 20);
-  if ((size_t)threads > slow) threads = slow ? slow : 1;
+  // One for each to make smaller, or for each 256 KB that are only read and copied
+  size_t needed = slow > copied >> 18 ? slow : copied >> 18;
+  if (needed > make_count) needed = make_count;
+  if ((size_t)threads > needed) threads = needed ? needed : 1;
   for (int i = 1; i < threads; i++) if (pthread_create(&ids[i], &attributes, make_pictures, NULL)) fail("cannot start a thread");
   if (make_count) make_pictures(NULL);
   for (int i = 1; i < threads; i++) pthread_join(ids[i], NULL);
