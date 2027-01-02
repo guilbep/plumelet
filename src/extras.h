@@ -366,7 +366,7 @@ static void compare_with_last(void) {
   public_files = sorted_files("public", 1);
   stamps = alloc((each + 1) * sizeof(*stamps)), stamps_before = alloc((each + 1) * sizeof(*stamps));
   public_stamps = alloc((public_files.count + 1) * sizeof(*stamps)), public_before = alloc((public_files.count + 1) * sizeof(*stamps));
-  mistaken = alloc(each + 1), mistaken_before = alloc(each + 1);
+  made_now = alloc(each + 1), mistaken = alloc(each + 1), mistaken_before = alloc(each + 1);
   outputs = alloc((each + 1) * sizeof(*outputs)), sources = alloc((each + 1) * sizeof(*sources));
   for (size_t i = 0; i < page_count; i++) {
     for (int l = 0; l < locale_count; l++) if (pages[i].file[l].n && pages[i].path[l].n) outputs[i * locale_count + l] = output_of(&pages[i], l);

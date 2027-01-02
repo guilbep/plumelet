@@ -221,7 +221,8 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | `diagrams` | `true` draws the flowcharts of Mermaid (<code>```mermaid</code>) as SVG, without a script in the browser. Subgraphs go in the direction of the whole. Other diagrams [stay code](src/diagram.h) |
 | `folders` | `true` makes `/about/` and `about/index.html`, which a server without settings finds, instead of `/about` |
 | `redirects` | `{ "/old/": "/new/" }` makes a page at the old address that leads to the new one |
-| `checks` | `"error"`: the program fails when a link or translation is missing |
+| `checks` | `"error"`: the program fails when a link, a heading that one leads to (`page.md#install`), or a translation is missing |
+| `allInMenu` | `true` reports pages that `routes.config.json` does not have, and so no menu. `{ "key": "old/page", "hidden": true }` there is for one that is left out on purpose |
 
 ### First lines of a page
 
@@ -310,7 +311,7 @@ The Markdown mostly stays as it is: notes with `!!!` and `???`, tables, lists to
 2. Copy what is in `docs/` to `my-docs/src/pages`.
 3. Write `nav` into `routes.config.json`: a page is `{ "key": "guide/install", "title": "Install" }`, its file without `.md`, and a section is `{ "section": "Guide", "pages": [ … ] }`. Two levels deep.
 4. In `site.json`, `"folders": true` keeps addresses as `/guide/install/`. `"diagrams": true` and `"highlight": true` are the same as there.
-5. `plumelet dev my-docs`. It names links and images that lead nowhere.
+5. `plumelet my-docs` names links, headings and images that lead nowhere. Links to a heading with a sign in it change: "AI & tools" is `#ai--tools`, as on GitHub, and not `#ai-tools`.
 
 | Zensical | Plumelet |
 | - | - |
@@ -369,7 +370,6 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 Not yet:
 
 - **Feeds** (RSS), and a page for each tag.
-- **Links to a heading** that is not there, `page.md#no-such-one`, are not reported. Links to pages are.
 
 Not planned, and why:
 
@@ -389,6 +389,7 @@ When somebody needs it: other diagrams than flowcharts, `localesMeta`, and a 404
 | `plumelet.c` | pages, templates at work, links, files |
 | `plan.h` | layouts worked out before the pages |
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
+| `anchors.h` | links to headings that are not there |
 | `drafts.h` | pages that are not in a build yet |
 | `fields.h` | the first lines of a page |
 | `help.h` | what `--help` tells |

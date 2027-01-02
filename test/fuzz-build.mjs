@@ -42,8 +42,13 @@ const file = () => `${one(["", "blog/"])}${one(["f", "g"])}.${one(["pdf", "svg"]
 const image = () => `${one(["", "blog/", "assets/images/"])}${one(["h", "i"])}.jpg`;
 const text = () => {
   const draft = !random(3);
-  const head = `---\ntitle: T${++count}\ndraft: ${draft}\nlayout: ${one(["main", "list"])}\n---\n`;
-  return `${head}${draft ? "SECRET " : ""}[a](/${page()}.md) [f](/${file()}) ![g](/${file()}) ![h](/${image()})\n`;
+  const head = `---\ntitle: T${++count}\ndraft: ${draft}\nlayout: ${one(["main", "list", "plain", "plain"])}\n---\n`;
+  // A page with a link to nothing is always made again: some have only links to headings
+  const links = random(2)
+    ? ""
+    : `[a](/${page()}.md) [f](/${file()}) ![g](/${file()}) ![h](/${image()}) `;
+  const heading = () => one(["one", "two", "top"]);
+  return `${head}${draft ? "SECRET " : ""}${links}[i](/${page()}.md#${heading()}) [j](#${heading()})\n${one(["", "\n# One\n\n## Two\n", "\n# Two\n"])}`;
 };
 const CHANGES = {
   page: () => write(`src/pages/${page()}${one(["", "", ".fr"])}.md`, text()),
@@ -97,6 +102,8 @@ write(
 write("site.json", '{ "search": true }');
 for (const locale of ["en", "fr"]) write(`src/data/${locale}.json`, "{}");
 write("src/layouts/list.html", "{{ each p in pages blog }}{{ p.title }} {{ end }}{{ raw body }}");
+// Pages with this one stay when others change
+write("src/layouts/plain.html", "{{ raw body }}");
 CHANGES.layout();
 for (const path of ["a", "blog/a"]) write(`src/pages/${path}.md`, text());
 
@@ -117,21 +124,25 @@ for (const end = Date.now() + seconds * 1000; Date.now() < end && !bad; builds++
   if (builds) for (const change of names) CHANGES[change]();
   if (isDev) await dev();
   if (isDev && random(2)) CHANGES[(names[names.length] = one(Object.keys(CHANGES)))]();
-  const { status, stderr } = spawnSync(program, [site], { encoding: "utf8" });
+  const { status, stderr, stdout } = spawnSync(program, [site], { encoding: "utf8" });
   fs.rmSync(other, { recursive: true, force: true });
   fs.cpSync(site, other, {
     recursive: true,
     filter: (path) => path !== join(site, "dist") && path !== join(site, ".plumelet"),
   });
-  spawnSync(program, [other]);
+  const told = spawnSync(program, [other], { encoding: "utf8" }).stdout;
+  // The same headings are missing, in whichever build the page was made
+  const [here, there] = [stdout, told].map((out) =>
+    (out.match(/^.* has no #.*$|^ .* and \d+ more$/gm) ?? []).sort().join("\n"),
+  );
   const [a, b] = [site, other].map((dir) =>
     all(join(dir, "dist")).map((path) => [path, fs.readFileSync(join(dir, "dist", path), "utf8")]),
   );
   const secret = b.concat(a).filter(([, content]) => content.includes("SECRET"));
-  if (status !== 0 || secret.length || JSON.stringify(a) !== JSON.stringify(b)) {
+  if (status !== 0 || secret.length || here !== there || JSON.stringify(a) !== JSON.stringify(b)) {
     bad = 1;
     const [x, y] = [a, b].map((list) => new Set(list.map((entry) => entry.join("\n"))));
-    console.log({ names, isDev, status, stderr, secret });
+    console.log({ names, isDev, status, stderr, secret, here, there });
     console.log("here", [...x].filter((entry) => !y.has(entry)).slice(0, 3));
     console.log("new", [...y].filter((entry) => !x.has(entry)).slice(0, 3));
     console.log(`see ${work}`);

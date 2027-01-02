@@ -122,6 +122,7 @@ static void make_picture(Picture *p) {
   // Next to pages: only what is online already. Others when a page has them: linked.h
   for (int k = 0; k < VERSIONS; k++) {
     Str path = version_of(p, k);
+    if (p->waits && modified(output_at(path))) continue; // the same image in another folder may be small there
     if (path.n && (!is_beside || modified(output_at(path)))) write_file(output_at(path), k == 0 ? result : as_str(k == 1 ? webp : sized[k - 2]));
   }
   free(original.p), free(small.p), free(webp.p);

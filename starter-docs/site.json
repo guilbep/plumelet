@@ -5,6 +5,7 @@
   "highlight": true,
   "diagrams": true,
   "folders": true,
+  "allInMenu": true,
   "imageWidth": 724,
   "imageDimensions": true
 }

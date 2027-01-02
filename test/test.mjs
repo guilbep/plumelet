@@ -558,6 +558,77 @@ test("the folder of a page that is gone goes too, when it is empty", () => {
   assert.ok(existsSync(join(dir, "dist/en/about/index.html")));
 });
 
+test("links to a heading that is not there are told, also when only the other page changed", () => {
+  const { dir } = site({
+    "src/layouts/main.html":
+      '<a href="#content">x</a><main id="content">{{ raw body }}</main><a href="/b#in-layout">y</a>',
+    "src/pages/a.md":
+      "[1](b.md#two-words) [2](b.md#gone) [3](#here) [4](#top) [5](#nowhere) [6](b.md#h%C3%A9) [7](b.md#/route) [8](b.md#own)\n\n# Here\n",
+    "src/pages/b.md": '# Two words\n\n## Hé\n\n<p id="in-layout">x</p>\n\n<a name="own"></a>\n',
+    "src/pages/c.md": "[1](b.md?x=1#gone) [1](b.md?x=1#gone)\n",
+  });
+  const told = () =>
+    build(dir)
+      .out.split("\n")
+      .filter((line) => / has no #/.test(line))
+      .map((line) => line.trim())
+      .sort();
+  const both = (line) => [line, line.replace("/en/", "/fr/")];
+  const gone = both('/en/b has no #gone (written "b.html#gone"): linked from a.md and 1 more');
+  const nowhere = both('/en/a has no #nowhere (written "#nowhere"): linked from a.md');
+  assert.deepEqual(told(), [...nowhere, ...gone].sort());
+  assert.deepEqual(told(), [...nowhere, ...gone].sort(), "again");
+  const write = (name, text) => writeFileSync(join(dir, "src/pages", name), text);
+  // Only the page that they lead to changes
+  write(
+    "b.md",
+    '# Three words\n\n## Gone\n\n## Hé\n\n<p id="in-layout">x</p>\n\n<a name=own></a>\n',
+  );
+  const two = both('/en/b has no #two-words (written "b.html#two-words"): linked from a.md');
+  assert.deepEqual(told(), [...nowhere, ...two].sort());
+  write("a.md", "a");
+  assert.deepEqual(told(), []);
+  write("b.md", '<p id="in-layout">x</p>');
+  assert.deepEqual(
+    told(),
+    both('/en/b has no #gone (written "b.html?x=1#gone"): linked from c.md'),
+    "of a page that was not made again",
+  );
+  rmSync(join(dir, "src/pages/c.md"));
+  assert.deepEqual(told(), []);
+});
+
+test("a page that no menu has is told when `allInMenu` says so", () => {
+  const { dir } = site({
+    "site.json": '{ "allInMenu": true, "checks": "error" }',
+    "routes.config.json": JSON.stringify({
+      basePath: { en: "" },
+      routes: [
+        {
+          section: "A",
+          pages: [
+            { key: "a", title: "A" },
+            { key: "about", title: "B" },
+          ],
+        },
+        { key: "off", hidden: true },
+      ],
+    }),
+    "src/layouts/main.html": "{{ raw body }}",
+    "src/pages/index.md": "a",
+    "src/pages/a.md": "a",
+    "src/pages/off.md": "a",
+    "src/pages/sub/lost.md": "a",
+  });
+  for (let i = 0; i < 2; i++) {
+    const { status, out } = build(dir);
+    assert.equal(status, 1);
+    assert.match(out, /1 problem found:\n {3}src\/pages\/sub\/lost.md is in no menu/);
+  }
+  writeFileSync(join(dir, "site.json"), '{ "checks": "error" }');
+  assert.equal(build(dir).status, 0);
+});
+
 // As CI has it: a new checkout, and of the last run only this folder
 test(
   "a build that only has the cache of images is as one from nothing, and makes none again",
@@ -795,7 +866,7 @@ test("links to a .md file lead to its page, whatever its name", () => {
     "src/layouts/main.html": "{{ raw body }}",
     "src/pages/index.md":
       "[a](Build%20%26%20deploy.md#x) [b](<Build & deploy.md>) [c](docs/How%3F.md) [d](/docs/How%3F.md) [e](gone.md)",
-    "src/pages/Build & deploy.md": "text",
+    "src/pages/Build & deploy.md": "# X",
     "src/pages/docs/How?.md": "[up](../Build%20&%20deploy.md)",
   });
   const { out } = build(dir);
@@ -1021,7 +1092,7 @@ test("images and documents can be next to the pages", () => {
   const { dir, page } = site({
     "src/layouts/main.html": "{{ raw body }}",
     "src/pages/a/b.md":
-      "![x](my%20pics/one.svg) [pdf](../two.pdf#p2) [abs](/two.pdf) [page](/about/#x) [no](draft.txt)",
+      "![x](my%20pics/one.svg) [pdf](../two.pdf#p2) [abs](/two.pdf) [page](/about/#top) [no](draft.txt)",
     "src/pages/a/my pics/one.svg": "<svg>1</svg>",
     "src/pages/one.svg": "<svg>2</svg>",
     "src/pages/two.pdf": "pdf",
@@ -1034,7 +1105,7 @@ test("images and documents can be next to the pages", () => {
   assert.equal(page(links[0].slice(1)), "<svg>1</svg>");
   assert.equal(page(links[1].slice(1, -3)), "pdf");
   assert.equal(links[1], `${links[2]}#p2`);
-  assert.equal(links[3], "/en/about#x");
+  assert.equal(links[3], "/en/about#top");
   assert.ok(!files(join(dir, "dist")).some((name) => /draft/.test(name)));
   assert.doesNotMatch(page("asset-manifest.json"), /pages/);
   writeFileSync(join(dir, "src/pages/a/my pics/one.svg"), "<svg>new</svg>");
@@ -1130,7 +1201,7 @@ test("pages can be folders", () => {
     ...docs,
     "site.json": '{"siteUrl":"https://x.y"}',
     "src/layouts/main.html": "<a href='{{ nav.next.path }}'>{{ page.path }}</a>{{ raw body }}",
-    "src/pages/in/one.md": "[a](two.md#x) [b](../First%20steps) [c](/about) [d](/)",
+    "src/pages/in/one.md": "[a](two.md#top) [b](../First%20steps) [c](/about) [d](/)",
   });
   build(dir);
   assert.ok(existsSync(join(dir, "dist/in/one.html")));
@@ -1139,7 +1210,7 @@ test("pages can be folders", () => {
   assert.ok(!existsSync(join(dir, "dist/in/one.html")));
   assert.equal(
     page("in/one/index.html"),
-    '<a href=\'/in/two/\'>/in/one/</a><p><a href="/in/two/#x">a</a> <a href="/First%20steps/">b</a> <a href="/about/">c</a> <a href="/">d</a></p>',
+    '<a href=\'/in/two/\'>/in/one/</a><p><a href="/in/two/#top">a</a> <a href="/First%20steps/">b</a> <a href="/about/">c</a> <a href="/">d</a></p>',
   );
   assert.ok(
     existsSync(join(dir, "dist/index.html")) && existsSync(join(dir, "dist/fr/index.html")),
