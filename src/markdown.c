@@ -6,6 +6,7 @@
 // ten times longer. fuzz.c compares them.
 #define _GNU_SOURCE
 #include "markdown.h"
+#include "cpu.h"
 #include "html.h"
 #include "letters.h"
 #include "../vendor/md4c/md4c-html.h"
@@ -58,10 +59,9 @@ const char *find_avx2(const char *, size_t, const char *, size_t);
 const char *find_avx512(const char *, size_t, const char *, size_t);
 
 static int best_level(void) {
-  __builtin_cpu_init();
-  if (!__builtin_cpu_supports("avx2")) return NOTHING;
-  if (!__builtin_cpu_supports("avx512bw")) return AVX2;
-  return __builtin_cpu_supports("avx512vbmi2") && __builtin_cpu_supports("bmi2") ? AVX512_2 : AVX512;
+  if (!CPU_HAS("avx2", AVX2)) return NOTHING;
+  if (!CPU_HAS("avx512bw", AVX512BW) || !CPU_HAS("avx512vl", AVX512VL)) return AVX2;
+  return CPU_HAS("avx512vbmi2", AVX512_VBMI2) && CPU_HAS("bmi2", BMI2) ? AVX512_2 : AVX512;
 }
 #elif defined(__aarch64__) && !defined(NO_ASSEMBLY)
 void md_index_neon(const char *, size_t, uint64_t *);

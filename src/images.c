@@ -5,6 +5,7 @@
 // Quality is the plugin's: 85 for JPEG, 75 for WebP. But PNG only loses colours
 // when that cannot be seen, and a file that would not get smaller stays.
 #include "images.h"
+#include "cpu.h"
 #include "../vendor/libdeflate/libdeflate.h"
 #include "../vendor/libwebp/src/webp/encode.h"
 #include <math.h>
@@ -363,8 +364,7 @@ __attribute__((target("avx2"))) static void blocks_avx2(Plane *p, const uint8_t 
 #endif
 static void make_blocks(Plane *p, const uint8_t *pixels, int width, int height, int channels, int c, int shrink, const uint16_t *steps) {
 #ifdef __x86_64__
-  __builtin_cpu_init();
-  if (__builtin_cpu_supports("avx2") && !getenv("NO_ASSEMBLY")) { blocks_avx2(p, pixels, width, height, channels, c, shrink, steps); return; }
+  if (CPU_HAS("avx2", AVX2) && !getenv("NO_ASSEMBLY")) { blocks_avx2(p, pixels, width, height, channels, c, shrink, steps); return; }
 #endif
   blocks_of(p, pixels, width, height, channels, c, shrink, steps);
 }
@@ -745,8 +745,7 @@ int nearest_c(const float (*centres)[256], int count, const float *c, float *los
 static Nearest *best_nearest(void) {
   if (getenv("NO_ASSEMBLY")) return nearest_c;
 #if defined(__x86_64__)
-  __builtin_cpu_init();
-  return __builtin_cpu_supports("avx512f") ? nearest_avx512 : __builtin_cpu_supports("avx2") ? nearest_avx2 : nearest_c;
+  return CPU_HAS("avx512f", AVX512F) ? nearest_avx512 : CPU_HAS("avx2", AVX2) ? nearest_avx2 : nearest_c;
 #elif defined(__aarch64__)
   return nearest_neon;
 #else

@@ -271,6 +271,28 @@ static void test_find(void) {
   munmap(memory, 2 * page);
 }
 
+// The hash in file names, in assembly and in C; and that it reads no further
+static void test_hash(void) {
+  OK(same(short_hash(S("")), S("d41d8cd9")));
+  OK(same(short_hash(S("abc")), S("90015098")));
+  OK(same(short_hash(S("12345678901234567890123456789012345678901234567890123456789012345678901234567890")), S("57edf4a2")));
+  long page = sysconf(_SC_PAGESIZE);
+  unsigned char *memory = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), *end = memory + page;
+  mprotect(end, page, PROT_NONE);
+  int best = md_level, right = 1;
+  for (long i = 0; i < page; i++) memory[i] = i * 2654435761u >> 13;
+  for (size_t n = 0; n <= 1000; n++) {
+    Str data = {(char *)end - n, n};
+    md_level = best;
+    Str one = short_hash(data);
+    md_level = NOTHING;
+    right &= same(one, short_hash(data));
+  }
+  OK(right);
+  md_level = best;
+  munmap(memory, 2 * page);
+}
+
 // For fields.mjs: pages on stdin, a 0 after each
 static int read_pages(void) {
   Buf all = {0};
@@ -297,7 +319,7 @@ static int read_pages(void) {
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "fields")) return read_pages();
   md_start();
-  test_texts(), test_json(), test_minify(), test_notes(), test_colours(), test_diagrams(), test_fields(), test_places(), test_markdown(), test_find();
+  test_texts(), test_json(), test_minify(), test_notes(), test_colours(), test_diagrams(), test_fields(), test_places(), test_markdown(), test_find(), test_hash();
   printf("%d checks, %d wrong\n", checks, wrong);
   return wrong > 0;
 }
