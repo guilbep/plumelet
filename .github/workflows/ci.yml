@@ -1,9 +1,13 @@
-# Tested on each kind of processor
+# Tested on each kind of processor, in some two minutes. What takes longer is in
+# nightly.yml.
 name: CI
 on:
   push:
     branches: [main]
   pull_request:
+concurrency: # a newer push to a pull request stops the run of the one before
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -29,34 +33,4 @@ jobs:
             build/*.a
             build/*.key
           key: libraries-${{ matrix.os }}-${{ hashFiles('build.sh', 'vendor/**') }}
-      - run: ./build.sh && ./build.sh check
-      - run: build/unit
-      - run: node --test test/cases.mjs
-      - run: PLUMELET=build/plumelet-check node --test test/cases.mjs
-      - name: In Chrome, which the machine has
-        if: matrix.os == 'ubuntu-latest'
-        run: node --test test/browser.mjs
-      - run: node --test test/test.mjs
-      - run: PLUMELET=build/plumelet-check node --test test/test.mjs
-      - name: The converters agree, with assembly and without, and with the plugin
-        run: |
-          # Each processor with its own random pages; the first failure ends it
-          build/fuzz 40 & a=$!
-          sleep 1; build/fuzz-fast 40 & b=$!
-          sleep 1; build/fuzz-fast 40 & c=$!
-          wait $a && wait $b && wait $c
-          node test/compare.mjs build/fuzz 5000
-          node test/fuzz-site.mjs 20
-          node test/highlight.mjs
-          node test/diagrams.mjs 15
-          node test/fields.mjs 15
-          node test/fuzz-dev.mjs 20
-          node test/fuzz-build.mjs 15
-          node test/minify-js-check.mjs build/minify-check $(find node_modules/vite-ssr-i18n-basic/plugins node_modules/vite/dist -name "*.js" -size -100k)
-          node test/minify-check.mjs build/minify-check 50000
-      - name: Images are right, and broken ones do no harm
-        run: |
-          build/nearest 5
-          node test/images.mjs 30
-      - name: Speed
-        run: node test/bench.mjs
+      - run: node test/all.mjs

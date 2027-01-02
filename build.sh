@@ -60,7 +60,8 @@ files_of() { # folder, name
   echo 'typedef struct { const char *path; const unsigned char *data; size_t size; } StarterFile;'
   files_of starter STARTER
   files_of starter-docs DOCS
-} > build/starter.h
+} > build/starter.$$ # its own: two builds may run at once
+mv build/starter.$$ build/starter.h
 
 case "${1:-release}" in
   release | package)
