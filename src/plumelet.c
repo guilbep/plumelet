@@ -55,7 +55,10 @@ static uint64_t *front_stamps, *fronts_before; // the same, of what lists show o
 // (`all_mistaken`) it makes them all.
 static char *mistaken, *mistaken_before, all_mistaken, *made_now;
 static PER_THREAD size_t making;
-static void mistake(void) { *(making ? &mistaken[making - 1] : &all_mistaken) = 1; }
+static void mistake(void) { *(making ? &mistaken[making - 1] : &all_mistaken) |= 1; }
+// The mistake is in its layout, which is only looked at with the first page that has
+// it: when that one changes, others may still have it, and so all are made
+enum { OF_LAYOUT = 2 };
 static int make_all, remake, remake_language[LOCALES], listed_changed, state_changed;
 static int is_dev; // `plumelet dev`
 // In dev: what changed since the last build, when the system told it all. The
@@ -823,7 +826,7 @@ static void work_out(Build *b, Program *out, Node *node, Var *vars) {
 
 // A template of pages in this language, inside its layouts
 typedef struct { Str name; int locale, lists_pages, tried, for_templates, has_toc; Program program; struct Plan *plan; } Worked;
-static struct Plan *make_plan(Program *program, int l);
+static struct Plan *make_plan(Program *program, int l, Str source);
 static Program with_layouts(Str layout, int l, Program *inner, Value title, int *lists_pages, int depth, int *tries) {
   Program program = {0};
   Build b = {.locale = l, .title = title, .body = {.kind = F_BODY}, .inner = inner, .tries = tries != NULL};
@@ -862,7 +865,7 @@ static Worked *layout_for(Str name, int l, int for_templates) {
     int differs = 0;
     found->program = with_layouts(found->name, l, NULL, (Value){.kind = F_TITLE}, &found->lists_pages, 1, for_templates ? &differs : NULL);
     if (for_templates) found->for_templates = !differs && fits_templates(&found->program);
-    else found->plan = make_plan(&found->program, l);
+    else found->plan = make_plan(&found->program, l, text("src/layouts/%.*s.html", ARG(name)));
     for (size_t i = 0; i < found->program.count; i++) found->has_toc |= found->program.ops[i].a.kind == F_TOC || found->program.ops[i].b.kind == F_TOC;
     layouts = realloc(layouts, (layout_count + 1) * sizeof(*layouts));
     layouts[layout_count++] = found;
@@ -1088,7 +1091,7 @@ static void index_paths(void) {
 }
 
 static void add_anchor(Worker *w, size_t to, Str id, Str written);
-static void check_link(Worker *w, Str url, Str link, Page *page, int l) {
+static void check_link(Worker *w, Str url, Str link, Str source) { // source: the file it is in
   if (url.n && *url.p == '#') add_anchor(w, making - 1, from(url, 1), link);
   if (!url.n || *url.p != '/' || (url.n > 1 && url.p[1] == '/')) return; // another site, or this page
   size_t n = 0;
@@ -1100,17 +1103,17 @@ static void check_link(Worker *w, Str url, Str link, Page *page, int l) {
   if (to && id.n) add_anchor(w, (size_t)(to - 1) / LOCALES * locale_count + (to - 1) % LOCALES, id, link);
   if (to) return;
   // Not a page: looked at once all is made
-  for (size_t i = w->links.count; i >= 4 && i + 128 > w->links.count && w->links.items[i - 1].n == making; i -= 4) if (same(w->links.items[i - 4], url)) return;
+  for (size_t i = w->links.count; i >= 4 && i + 128 > w->links.count && w->links.items[i - 1].n == making; i -= 4) if (same(w->links.items[i - 4], url) && same(w->links.items[i - 2], source)) return;
   push(&w->links, (Str){zero_ended(url), url.n});
   push(&w->links, (Str){zero_ended(link), link.n});
-  push(&w->links, page->file[l]);
+  push(&w->links, source);
   push(&w->links, (Str){NULL, making});
 }
 
 static void put_url(Worker *w, Buf *out, Str link, Page *page, int l, int is_href) {
   size_t at = out->n;
   put_link(out, link, page, l, is_href);
-  check_link(w, (Str){out->p + at, out->n - at}, link, page, l);
+  check_link(w, (Str){out->p + at, out->n - at}, link, page->file[l]);
 }
 
 // From left to right, as with a plan: a link is not read again as another

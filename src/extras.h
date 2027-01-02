@@ -256,7 +256,7 @@ static Str page_list(void) {
     Page *page = &pages[i];
     for (int l = 0; l < locale_count; l++) {
       if (!page->file[l].n || !page->path[l].n) continue;
-      add(&list, mistaken[i * locale_count + l] ? page->lists[l] ? S("K ") : S("! ") : page->lists[l] ? S("L ") : S("- "));
+      add(&list, mistaken[i * locale_count + l] & OF_LAYOUT ? page->lists[l] ? S("Q ") : S("? ") : mistaken[i * locale_count + l] ? page->lists[l] ? S("K ") : S("! ") : page->lists[l] ? S("L ") : S("- "));
       add(&list, outputs[i * locale_count + l]), add(&list, S(" < ")), add(&list, page->file[l]);
       add_stamp(&list, '\t', stamps[i * locale_count + l]);
       if (!some) { add_char(&list, '\n'); continue; }
@@ -393,7 +393,8 @@ static void compare_with_last(void) {
     uint64_t stamp = take_stamp(&line), first_one = take_stamp(&line);
     if (first_one) fronts_before[i] = stamp, stamp = first_one;
     char kind = line.n ? *line.p : 0;
-    lists[i] = kind == 'L' || kind == 'K', mistaken_before[i] = kind == '!' || kind == 'K', stamps_before[i] = stamp;
+    lists[i] = kind == 'L' || kind == 'K' || kind == 'Q', stamps_before[i] = stamp;
+    mistaken_before[i] = kind == '?' || kind == 'Q' ? 1 | OF_LAYOUT : kind == '!' || kind == 'K';
     changed = !(lists[i] || mistaken_before[i] || kind == '-') || !goes_past(&line, (Str){line.p, 2}) || !goes_past(&line, outputs[i]) || !goes_past(&line, S(" < ")) ||
               !same(line, pages[i / locale_count].file[i % locale_count]);
   }
@@ -422,6 +423,9 @@ static void compare_with_last(void) {
     }
     write_file(UNFINISHED, now), unlink(STATE); // until this build is done
     return;
+  }
+  for (size_t i = 0; i < each && !remake; i++) {
+    if (mistaken_before[i] & OF_LAYOUT && look_at_source(i / locale_count, i % locale_count, NULL).stamp != stamps_before[i]) remake = state_changed = 1;
   }
   // The same pages: which of them list others, and so change with them
   int some = 0;

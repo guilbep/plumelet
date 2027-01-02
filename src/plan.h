@@ -22,6 +22,7 @@ typedef struct Plan {
   int locale;
   List links; // in the layout itself, to check: what it became, and as written
   int links_checked;
+  Str source;  // that layout
 } Plan;
 
 // ---- What the HTML is at its end
@@ -46,7 +47,7 @@ static void add_mark(Buf *b, size_t step) {
 }
 
 static void find_stretches(Plan *plan);
-static Plan *make_plan(Program *program, int l) {
+static Plan *make_plan(Program *program, int l, Str source) {
   size_t count = program->count;
   Op *ops = program->ops;
   Step *steps = alloc((count + 1) * sizeof(Step));
@@ -127,7 +128,7 @@ static Plan *make_plan(Program *program, int l) {
 
   // Links
   Plan *plan = alloc(sizeof(Plan));
-  *plan = (Plan){steps, count, l, {0}, 0};
+  *plan = (Plan){steps, count, l, {0}, 0, source};
   for (size_t i = 0; rewrite_links && i < count; i++) {
     if (steps[i].type != P_TEXT) continue;
     Str rest = steps[i].text;
@@ -425,7 +426,7 @@ static int follow(Plan *plan, Worker *w, Now *now) {
     }
   }
   if (!SET_ONCE(plan->links_checked)) {
-    for (size_t i = 0; i < plan->links.count; i += 2) check_link(w, plan->links.items[i], plan->links.items[i + 1], now->page, now->l);
+    for (size_t i = 0; i < plan->links.count; i += 2) check_link(w, plan->links.items[i], plan->links.items[i + 1], plan->source);
   }
   if (out->n && out->p[out->n - 1] == ' ') out->n--;
   return 1;
