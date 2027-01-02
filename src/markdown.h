@@ -18,6 +18,9 @@ size_t md_complete(Markdown *, const char *text, size_t size, char *out);
 size_t md_fast(Markdown *, const char *text, size_t size, char *out);
 
 typedef struct { size_t at, size; int is_href; } MdLink;
+// A text as the id of a heading, without what is not for an address
+size_t md_slug(const char *text, size_t size, char *out);
+
 const MdLink *md_links(const Markdown *, size_t *count);
 
 // Which assembly is used: what the processor has, unless NO_ASSEMBLY is set in

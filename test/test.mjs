@@ -52,6 +52,41 @@ const files = (dir) =>
     .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1))
     .sort();
 
+// A small XML reader that is strict: what it does not know is an error
+const xml = (text) => {
+  const open = [{}];
+  const unescape = (part) =>
+    part.replace(
+      /&(\w*);?|</g,
+      (all, name) =>
+        ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"' })[all] ??
+        assert.fail(`${all} in XML: ${name}`),
+    );
+  const names = [];
+  let value = "";
+  for (const [, tag, chars] of text
+    .replace(/^<\?xml[^>]*\?>\n/, "")
+    .matchAll(/<([^<>]*)>|([^<]+|<)/g)) {
+    if (chars !== undefined) value += unescape(chars);
+    else if (tag.startsWith("/")) {
+      const [name, inner] = [names.pop(), open.pop()];
+      assert.equal(tag, `/${name}`);
+      const to = open.at(-1);
+      const is = Object.keys(inner).length ? inner : value;
+      to[name] = name in to ? [to[name], is].flat() : is;
+      value = "";
+    } else if (tag.endsWith("/"))
+      open.at(-1)[tag.split(" ")[0]] = unescape(/ href="([^"]*)"/.exec(tag)[1]);
+    else {
+      names.push(tag.split(" ")[0]);
+      open.push({});
+      value = "";
+    }
+  }
+  assert.equal(names.length, 0);
+  return open[0].rss.channel;
+};
+
 let sites = 0;
 const site = (extra) => {
   const dir = join(work, `site${sites++}`);
@@ -556,6 +591,137 @@ test("the folder of a page that is gone goes too, when it is empty", () => {
   build(dir);
   assert.ok(!existsSync(join(dir, "dist/en/guide")));
   assert.ok(existsSync(join(dir, "dist/en/about/index.html")));
+});
+
+test("each tag has a page, and a page links to its tags", () => {
+  const post = (title, date, tags, more = "") =>
+    `---\ntitle: ${title}\ndate: ${date}\ntags: ${tags}\n${more}---\ntext\n`;
+  const { dir, page, edit } = site({
+    "src/layouts/main.html": "<title>{{ title }}</title>{{ raw tags }}|{{ raw body }}",
+    "src/pages/tags/[tag].html":
+      "{{ layout main }}<h1>{{ tag }}</h1>{{ each p in tagged tag }}{{ p.title }}:{{ each t in p.tags }}{{ t.title }},{{ end }} {{ end }}",
+    "src/pages/tags.html":
+      '{{ each t in tags }}<a href="{{ t.path }}">{{ t.title }}</a>{{ t.count }} {{ end }}',
+    "src/pages/blog/a.md": post("Old", "2026-01-01", "[C++, Été chaud, C++]"),
+    "src/pages/blog/b.md": post("New", "2027-01-01", "C++, C#"),
+    "src/pages/blog/b.fr.md": post("Neuf", "2027-01-01", "[fr only]"),
+    "src/pages/blog/c.md": post("Secret", "2027-01-02", "[C++, hidden]", "draft: true\n"),
+  });
+  assert.equal(build(dir).status, 0);
+  assert.equal(
+    page("en/blog/a.html"),
+    '<title>Old</title><a href="/en/tags/cplusplus" rel="tag">C++</a> <a href="/en/tags/été-chaud" rel="tag">Été chaud</a>|<p>text</p>',
+  );
+  assert.equal(
+    page("en/tags/cplusplus.html"),
+    "<title>C++</title>|<h1>C++</h1>New:C++,C#, Old:C++,Été chaud,",
+  );
+  assert.equal(
+    page("en/tags.html"),
+    '<a href="/en/tags/csharp">C#</a>1 <a href="/en/tags/cplusplus">C++</a>2 <a href="/en/tags/été-chaud">Été chaud</a>1'
+      .split(/(?<=\d) /)
+      .sort((a, b) => (a.match(/tags.([^"]*)/)[1] < b.match(/tags.([^"]*)/)[1] ? -1 : 1))
+      .join(" "),
+  );
+  assert.deepEqual(readdirSync(join(dir, "dist/fr/tags")).sort(), [
+    "cplusplus.html",
+    "fr-only.html",
+    "été-chaud.html",
+  ]);
+  assert.match(page("sitemap-fr.xml"), /fr\/tags\/fr-only/);
+  assert.ok(!files(join(dir, "dist")).some((path) => /hidden|\[tag\]/.test(path)));
+  assert.match(build(dir).out, /^0 pages made/m);
+
+  // One edit: the tag goes, and its page; another gets a new spelling
+  edit({ "src/pages/blog/b.md": post("New", "2027-01-01", "[c++]") });
+  assert.match(
+    build(dir).out,
+    /the tags "C\+\+" in blog\/a.md and "c\+\+" in blog\/b.md have the same address, and so one page\n(?! .*the tags)/,
+  );
+  assert.ok(!existsSync(join(dir, "dist/en/tags/csharp.html")));
+  // A page written by hand comes before the template
+  edit({ "src/pages/tags/cplusplus.md": "by hand" });
+  build(dir);
+  assert.match(page("en/tags/cplusplus.html"), /by hand/);
+});
+
+test("mistakes with tags are told", () => {
+  const out = (files) => build(site(files).dir).out;
+  assert.match(
+    out({ "src/layouts/main.html": "{{ raw tags }}" }),
+    /main.html: there is no src\/pages\/tags\/\[tag\].html/,
+  );
+  assert.match(out({ "src/pages/tags/[tag].md": "x" }), /has to be .html/);
+  assert.match(
+    out({ "src/pages/a/[tag].html": "", "src/pages/b/[tag].html": "" }),
+    /two templates/,
+  );
+  const template = { "src/pages/tags/[tag].html": "{{ tag }}" };
+  assert.match(
+    out({ ...template, "src/pages/a.html": "{{ tag }}" }),
+    /a.html: {{ tag }} is only in/,
+  );
+  assert.match(
+    out({ ...template, "src/pages/a.md": "---\ntags: [ok, '?!']\n---\n" }),
+    /the tag "\?!" has nothing for an address: in a.md/,
+  );
+});
+
+test("a folder has a feed, in each language", () => {
+  const { dir, page, edit } = site({
+    "site.json": '{ "siteUrl": "https://x.y", "feeds": ["my blog"] }',
+    "src/layouts/main.html": "{{ full feed 'my blog' }}{{ raw body }}".replaceAll("'", ""),
+    "src/data/en.json": '{ "site": { "name": "A & B", "description": "All of <it>" } }',
+    "src/pages/my blog/é.md":
+      '---\ntitle: "1 < 2 & \u0001"\ndate: 2027-01-31T08:30:00+01:00\ndescription: Why\ntags: [a&b]\n---\n',
+    "src/pages/my blog/b.md": "---\ntitle: No date\ndate: soon\n---\n",
+    "src/pages/my blog/c.md": "---\ntitle: Old\ndate: 2026-02-03\n---\n",
+    "src/pages/my blog/d.md": "---\ntitle: Secret\ndraft: true\n---\n",
+  });
+  assert.equal(build(dir).status, 0);
+  assert.match(page("en/about.html"), /^https:\/\/x.y\/en\/my%20blog\/feed.xml/);
+  const feed = xml(page("en/my blog/feed.xml"));
+  assert.deepEqual(feed, {
+    title: "A & B",
+    link: "https://x.y/en",
+    description: "All of <it>",
+    language: "en",
+    "atom:link": "https://x.y/en/my%20blog/feed.xml",
+    item: [
+      {
+        title: "No date",
+        link: "https://x.y/en/my%20blog/b",
+        guid: "https://x.y/en/my%20blog/b",
+      },
+      {
+        title: "1 < 2 &  ",
+        link: "https://x.y/en/my%20blog/%C3%A9",
+        guid: "https://x.y/en/my%20blog/%C3%A9",
+        pubDate: "Sun, 31 Jan 2027 07:30:00 GMT",
+        description: "Why",
+        category: "a&b",
+      },
+      {
+        title: "Old",
+        link: "https://x.y/en/my%20blog/c",
+        guid: "https://x.y/en/my%20blog/c",
+        pubDate: "Tue, 03 Feb 2026 00:00:00 GMT",
+      },
+    ],
+  });
+  assert.equal(xml(page("fr/my blog/feed.xml")).language, "fr");
+  const before = page("en/my blog/feed.xml");
+  assert.match(build(dir).out, /^0 pages made/m);
+  edit({ "src/pages/my blog/c.md": "---\ntitle: Newer\ndate: 2026-02-03\n---\n" });
+  assert.match(build(dir).out, /^2 pages made/m);
+  assert.equal(page("en/my blog/feed.xml"), before.replace("Old", "Newer"));
+  edit({ "site.json": '{ "siteUrl": "https://x.y" }' });
+  assert.match(build(dir).out, /site.json has no feed for "my blog"/);
+  edit({ "src/layouts/main.html": "{{ raw body }}" });
+  build(dir);
+  assert.ok(!existsSync(join(dir, "dist/en/my blog/feed.xml")));
+  edit({ "site.json": '{ "feeds": ["my blog"] }' });
+  assert.match(build(dir).out, /feeds need a `siteUrl`/);
 });
 
 test("links to a heading that is not there are told, also when only the other page changed", () => {

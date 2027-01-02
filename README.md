@@ -221,6 +221,7 @@ All of the language is at the top of [template.h](src/template.h), and [starter/
 | `diagrams` | `true` draws the flowcharts of Mermaid (<code>```mermaid</code>) as SVG, without a script in the browser. Subgraphs go in the direction of the whole. Other diagrams [stay code](src/diagram.h) |
 | `folders` | `true` makes `/about/` and `about/index.html`, which a server without settings finds, instead of `/about` |
 | `redirects` | `{ "/old/": "/new/" }` makes a page at the old address that leads to the new one |
+| `feeds` | `["blog"]` makes [an RSS feed](#a-blog) of the pages in `src/pages/blog` |
 | `checks` | `"error"`: the program fails when a link, a heading that one leads to (`page.md#install`), or a translation is missing |
 | `allInMenu` | `true` reports pages that `routes.config.json` does not have, and so no menu. `{ "key": "old/page", "hidden": true }` there is for one that is left out on purpose |
 
@@ -251,6 +252,32 @@ tags: [a, b]
 
 It is the part of YAML that pages use: values in others, lists, quotes, and texts of several lines with `|` and `>`. All values are texts. What Plumelet does not know, as `&` and `*`, is an error that names the line; it does not guess.
 
+### A blog
+
+Posts are pages in a folder, and `{{ each post in pages blog }}` lists them, the newest first. Two things more:
+
+**A page for each tag.** Posts have `tags: [CSS, Node.js]`, and one template makes the pages, `src/pages/tags/[tag].html`:
+
+```html
+{{ layout main }}
+<h1>{{ tag }}</h1>
+{{ each post in tagged tag }}<a href="{{ post.path }}">{{ post.title }}</a>{{ end }}
+```
+
+| | |
+| - | - |
+| `{{ raw tags }}` | in a layout: links to the tags of the page |
+| `{{ each t in tags }}{{ t.title }} {{ t.path }} {{ t.count }}{{ end }}` | all tags, for a page `src/pages/tags.html` |
+| `{{ each t in post.tags }}{{ t.title }}{{ end }}` | of a post in a list |
+
+`Node.js` is at `/en/tags/node-js`, and `C++` at `/en/tags/cplusplus`. Two that get the same address, as `CSS` and `css`, are reported. A page that you write yourself, as `src/pages/tags/css.md`, comes before the template.
+
+**A feed.** `"feeds": ["blog"]` in `site.json` makes `/en/blog/feed.xml`, one for each language, with the newest 50 posts: title, address, `date`, `description` and tags. It needs `siteUrl`. Its title is `site.name` of `src/data`, or `meta.title`. In the layout, for programs that look for it:
+
+```html
+<link rel="alternate" type="application/rss+xml" href="{{ feed blog }}">
+```
+
 ### Coming from Eta
 
 Plumelet does not run Eta, or any JavaScript, while it makes the site. There are small engines for it, as QuickJS, but the cost is speed: Plumelet reads a layout once, works out all but what depends on the page, and then makes each page with a few copies. With code in the layout, which might do anything, it would have to run it again for each page.
@@ -280,7 +307,7 @@ error: src/layouts/main.html is for Eta, which Plumelet does not run. Write this
 A `?` is for code that depends on what you want. What to do then:
 
 - **A value that code worked out**, as `title.toUpperCase()` or the minutes it takes to read a page: write it in the frontmatter or in `src/data`. What is only looks, as capitals, is for CSS: `text-transform: uppercase`.
-- **A filter**, as posts of one kind: put those pages in a folder, and use `pages <folder>`. Drafts need none.
+- **A filter**, as posts of one kind: give those pages a tag, or put them in a folder, and use `tagged <tag>` or `pages <folder>`. Drafts need none.
 - **Data from a file or another site**: a small script, in any language, writes a partial before the build. `plumelet dev` shows the change as soon as the script ran again.
 
   ```js
@@ -367,10 +394,6 @@ The search index is a list of pages, each with `path`, `title`, `section`, `grou
 
 ## What it lacks
 
-Not yet:
-
-- **Feeds** (RSS), and a page for each tag.
-
 Not planned, and why:
 
 - **Eta and JavaScript in templates**: a page would take as long as JavaScript does. [What to do instead](#coming-from-eta).
@@ -389,6 +412,7 @@ When somebody needs it: other diagrams than flowcharts, `localesMeta`, and a 404
 | `plumelet.c` | pages, templates at work, links, files |
 | `plan.h` | layouts worked out before the pages |
 | `template.h`, `pages.h`, `extras.h`, `checks.h`, `dev.h` | reading templates; built-in pages; sitemaps and the like; missing links; the server |
+| `tags.h`, `feeds.h` | a page for each tag, and RSS |
 | `anchors.h` | links to headings that are not there |
 | `drafts.h` | pages that are not in a build yet |
 | `fields.h` | the first lines of a page |

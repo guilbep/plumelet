@@ -70,7 +70,7 @@ static Plan *make_plan(Program *program, int l) {
       add(&whole, op->a.text);
     } else if (op->type == O_RAW) {
       // Only the page's text, and where HTML can be: it ends with a line
-      if (op->a.kind == F_TOC && place[i] == IN_TEXT) continue;
+      if ((op->a.kind == F_TOC || op->a.kind == F_TAGS) && place[i] == IN_TEXT) continue;
       if (op->a.kind != F_BODY || op->a.text.n || place[i] != IN_TEXT) return NULL;
       add_char(&whole, '\n');
       bodies++;
@@ -104,7 +104,7 @@ static Plan *make_plan(Program *program, int l) {
         step->type = P_PUT;
         break;
       case O_RAW:
-        step->type = op->a.kind == F_TOC ? P_PUT : P_BODY;
+        step->type = op->a.kind == F_TOC || op->a.kind == F_TAGS ? P_PUT : P_BODY;
         break;
       case O_JUMP:
       case O_UNLESS:
@@ -231,6 +231,7 @@ static Str value_of(Value *v, Now *now) { // without the prefix
     case F_PATH: return address(now->page, now->l);
     case F_HERE: return address(now->page, v->locale);
     case F_TOC: return now->toc;
+    case F_TAGS: return tag_links(now->fields, now->l);
     case F_NAV: return nav_value(v->text, now->page, now->l);
     case F_DATA: return field(now->fields, v->text);
     case F_SECTION: {

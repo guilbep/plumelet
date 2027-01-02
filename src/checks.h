@@ -43,6 +43,7 @@ static int report(Worker *workers, int count) {
     Str to = path_in(r->text);
     if (starts(to, S("/")) && !starts(to, S("//")) && !leads_to_file(to)) push(&problems, text("%.*s does not exist: a redirect in site.json", ARG(to)));
   }
+  for (size_t i = 0; i < tag_problems.count; i++) push(&problems, tag_problems.items[i]);
   check_anchors(workers, count, &problems);
   if (is_on(settings, "allInMenu")) check_menu(&problems);
   if (!problems.count) return 0;
